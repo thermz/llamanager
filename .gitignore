@@ -1,0 +1,26 @@
+# Local model weights, download logs/markers and per-model configs
+/models/
+
+# Downloaded / locally built llama.cpp binaries (machine-specific)
+/llama.cpp/
+
+# Local instance configuration (workspace data)
+/backends/
+/profiles/
+/system-prompts/
+/settings.json
+
+# Runtime artifacts
+/logs/
+/run/
+/tts/
+
+# Rust build output
+/manager/target/
+target/
+
+# OS / editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*~

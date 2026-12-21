@@ -1,0 +1,278 @@
+// Temporary profile detail (D3/D4): read-only view of a running process that does not match
+// any saved profile. Actions: Chat (when running and supported by the adapter), Stop and
+// Register (opens the pre-filled profile editor); the command line and deduced fields are
+// shown. Unparseable processes show the raw command; only Stop and Chat are available.
+import { Theme } from "theme.slint";
+import { App, Actions, TempFieldRow } from "state.slint";
+import { AppButton, Card, Notice, Pill } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export component TemporaryDetail inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // ------------------------------ Header ------------------------------
+        HorizontalLayout {
+            padding-left: 26px;
+            padding-right: 26px;
+            padding-top: 18px;
+            padding-bottom: 14px;
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: App.temp-name == "" ? "Temporary profile" : App.temp-name;
+                        color: Theme.text;
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        accessible-label: "Temporary profile " + App.temp-name;
+                    }
+                    Pill {
+                        label: "Temporary";
+                        fg: Theme.warning;
+                        bg: Theme.warning-soft;
+                    }
+                    Pill {
+                        label: App.temp-state;
+                        fg: App.temp-state == "running"
+                            ? Theme.success
+                            : App.temp-state == "error"
+                                ? Theme.danger
+                                : App.temp-state == "starting" || App.temp-state == "stopping"
+                                    ? Theme.warning
+                                    : Theme.text-muted;
+                        bg: App.temp-state == "running"
+                            ? Theme.success-soft
+                            : App.temp-state == "error"
+                                ? Theme.danger-soft
+                                : App.temp-state == "starting" || App.temp-state == "stopping"
+                                    ? Theme.warning-soft
+                                    : Theme.neutral-pill-bg;
+                    }
+                }
+                Text {
+                    text: "Temporary profile — not saved on disk (no file in profiles/)";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-small;
+                    font-family: Theme.font-mono;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // ------------------------------ Runtime bar ------------------------------
+        // Sticky: process state, PID, uptime, address and Stop / Register actions.
+        Rectangle {
+            background: Theme.bg-sidebar;
+            height: temp-bar.preferred-height;
+
+            temp-bar := VerticalLayout {
+                spacing: 0px;
+
+                HorizontalLayout {
+                    padding-left: 26px;
+                    padding-right: 22px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 12px;
+
+                    Pill {
+                        label: App.temp-state;
+                        fg: App.temp-state == "running"
+                            ? Theme.success
+                            : App.temp-state == "error"
+                                ? Theme.danger
+                                : App.temp-state == "starting" || App.temp-state == "stopping"
+                                    ? Theme.warning
+                                    : Theme.text-muted;
+                        bg: App.temp-state == "running"
+                            ? Theme.success-soft
+                            : App.temp-state == "error"
+                                ? Theme.danger-soft
+                                : App.temp-state == "starting" || App.temp-state == "stopping"
+                                    ? Theme.warning-soft
+                                    : Theme.neutral-pill-bg;
+                    }
+                    Text {
+                        text: App.temp-pid == "" ? "No process" : "PID " + App.temp-pid;
+                        color: App.temp-pid == "" ? Theme.text-faint : Theme.text;
+                        font-size: Theme.font-small;
+                        font-family: Theme.font-mono;
+                        vertical-alignment: center;
+                        accessible-label: App.temp-pid == "" ? "No process" : "Process ID " + App.temp-pid;
+                    }
+                    if App.temp-uptime != "": Text {
+                        text: "up " + App.temp-uptime;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        font-family: Theme.font-mono;
+                        vertical-alignment: center;
+                        accessible-label: "Uptime " + App.temp-uptime;
+                    }
+                    Text {
+                        text: App.temp-address;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        font-family: Theme.font-mono;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-label: "Address " + App.temp-address;
+                    }
+                    if App.temp-note != "": Text {
+                        text: App.temp-note;
+                        color: Theme.warning;
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if App.temp-note == "": Rectangle { horizontal-stretch: 1; }
+
+                    // Chat (D4): temporary adopted processes can be chatted with when the
+                    // adapter supports chat and the process is running.
+                    AppButton {
+                        label: "Chat";
+                        active: App.can-temp-chat;
+                        accessible-name: "Chat";
+                        clicked => { Actions.open-temp-chat(); }
+                    }
+                    AppButton {
+                        label: "Stop";
+                        danger: true;
+                        active: App.can-temp-stop;
+                        accessible-name: "Stop";
+                        clicked => { Actions.stop-temp-profile(); }
+                    }
+                    AppButton {
+                        label: "Register";
+                        primary: true;
+                        active: App.can-temp-register;
+                        accessible-name: "Register";
+                        clicked => { Actions.register-temp-profile(); }
+                    }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // ------------------------------ Scrollable body ------------------------------
+        body-scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: body.preferred-height;
+
+            body := VerticalLayout {
+                width: 100%;
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-top: 18px;
+                padding-bottom: 30px;
+                spacing: 16px;
+
+                if App.temp-conflict != "": Notice {
+                    text: "⚠️ " + App.temp-conflict;
+                    level: "warning";
+                }
+                if App.temp-parse-error != "": Notice {
+                    text: "This command line could not be parsed as a llama.cpp invocation (" + App.temp-parse-error + "). Only Stop is available; the process cannot be edited or registered until it is stopped.";
+                    level: "warning";
+                }
+
+                // ------------------------------ Deduced fields ------------------------------
+                Card {
+                    gap: 12px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: "Deduced from the running process";
+                            color: Theme.text;
+                            font-size: Theme.font-heading;
+                            font-weight: 700;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Pill {
+                            label: "Not saved";
+                            fg: Theme.text-muted;
+                            bg: Theme.neutral-pill-bg;
+                        }
+                    }
+                    if App.temp-fields.length == 0: Text {
+                        text: "No fields could be deduced from the raw command.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small;
+                    }
+                    for f[idx] in App.temp-fields: HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        Text {
+                            text: f.label;
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                            width: 132px;
+                        }
+                        Text {
+                            text: f.value;
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            font-family: Theme.font-mono;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                            accessible-label: f.label + ": " + f.value;
+                        }
+                    }
+                }
+
+                // ------------------------------ Raw command ------------------------------
+                Card {
+                    gap: 8px;
+                    Text {
+                        text: "Raw command";
+                        color: Theme.text;
+                        font-size: Theme.font-heading;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Read from the OS process table. Register opens the profile editor pre-filled with the deduced fields; saving writes profiles/<id>.json and keeps the process running under the new saved profile.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        height: raw-text.preferred-height + 24px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        raw-text := Text {
+                            x: 12px;
+                            y: 12px;
+                            width: parent.width - 24px;
+                            text: App.temp-command;
+                            color: Theme.text;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                            accessible-label: "Raw command " + App.temp-command;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,157 @@
+// First-launch / invalid-workspace chooser (SPEC §5.1).
+import { Theme } from "theme.slint";
+import { App, Actions } from "state.slint";
+import { AppButton, Icon, Notice, TextField } from "widgets.slint";
+
+component Bullet inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 8px;
+    alignment: start;
+    Rectangle {
+        width: 5px;
+        height: 5px;
+        border-radius: 3px;
+        background: Theme.accent;
+        y: (parent.height - self.height) / 2;
+    }
+    Text {
+        text: root.text;
+        color: Theme.text-faint;
+        font-size: Theme.font-small;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+export component WorkspaceChooser inherits Rectangle {
+    background: Theme.bg;
+
+    // Soft accent glow at the top of the window.
+    Rectangle {
+        y: 0;
+        height: 260px;
+        background: @linear-gradient(180deg, #5b9dff1c 0%, #5b9dff00 100%);
+    }
+
+    card := Rectangle {
+        width: min(680px, root.width - 48px);
+        height: layout.preferred-height;
+        background: Theme.bg-panel;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: #00000080;
+
+        layout := VerticalLayout {
+            padding: 30px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                spacing: 14px;
+
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 12px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent-border;
+
+                    Icon {
+                        source: @image-url("icons/cube.svg");
+                        width: 24px;
+                        height: 24px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.accent;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: App.chooser-title;
+                        color: Theme.text;
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "llamanager · local model runtime manager";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small;
+                    }
+                }
+            }
+
+            Text {
+                text: App.chooser-subtitle;
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+                wrap: word-wrap;
+            }
+
+            if App.chooser-reason != "": Notice {
+                text: App.chooser-reason;
+                level: "warning";
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: "Workspace folder";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField {
+                        text <=> App.chooser-path;
+                        horizontal-stretch: 1;
+                        placeholder: "/path/to/workspace";
+                        accessible-name: "Workspace path";
+                        monospace: true;
+                        edited(text) => { Actions.chooser-path-edited(text); }
+                        accepted => { Actions.chooser-path-accepted(); }
+                    }
+                    AppButton {
+                        label: "Browse…";
+                        icon: @image-url("icons/folder.svg");
+                        clicked => { Actions.browse-workspace(); }
+                    }
+                }
+            }
+
+            if App.chooser-error != "": Notice {
+                text: App.chooser-error;
+                level: "error";
+            }
+
+            VerticalLayout {
+                spacing: 4px;
+                Bullet { text: "Stores backends/, profiles/, system-prompts/ and settings.json — plain JSON files you can edit or generate with scripts."; }
+                Bullet { text: "Missing folders and settings.json are created when you continue; existing files are never overwritten."; }
+                Bullet { text: "By default llamanager proposes the folder it is launched from (or the lab folder containing it)."; }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+
+                AppButton {
+                    label: "Quit";
+                    ghost: true;
+                    clicked => { Actions.quit-app(); }
+                }
+                AppButton {
+                    label: "Use This Workspace";
+                    primary: true;
+                    clicked => { Actions.confirm-workspace(); }
+                }
+            }
+        }
+    }
+}

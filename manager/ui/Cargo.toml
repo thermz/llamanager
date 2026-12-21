@@ -1,0 +1,31 @@
+[package]
+name = "llamanager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "llamanager desktop application"
+default-run = "llamanager"
+
+[[bin]]
+name = "llamanager"
+path = "src/main.rs"
+
+[dependencies]
+arboard = { version = "3", default-features = false }
+llamanager-core = { path = "../core" }
+rfd = "0.18"
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[dev-dependencies]
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
+png = "0.17"
+slint = { version = "1.19", features = ["renderer-software"] }
+tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+# Used by the headless UI test to kill its own fake server processes during assertions/cleanup.
+libc = "0.2"

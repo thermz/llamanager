@@ -1,0 +1,259 @@
+// Modal dialogs (confirmation, occupied port conflict) and transient toast.
+import { Theme } from "theme.slint";
+import { App, Actions } from "state.slint";
+import { AppButton, Icon } from "widgets.slint";
+
+export component ConfirmDialog inherits Rectangle {
+    background: Theme.overlay;
+
+    backdrop := TouchArea {
+        clicked => { Actions.confirm-cancelled(); }
+    }
+
+    panel := Rectangle {
+        width: min(480px, root.width - 48px);
+        height: panel-layout.preferred-height;
+        background: Theme.bg-panel;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: #000000a0;
+
+        // Swallows clicks on the panel so they do not reach the backdrop.
+        TouchArea { }
+
+        panel-layout := VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: App.confirm-danger ? Theme.danger-soft : Theme.accent-soft;
+                    Icon {
+                        source: @image-url("icons/warning.svg");
+                        width: 17px;
+                        height: 17px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        colorize: App.confirm-danger ? Theme.danger : Theme.accent;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text {
+                        text: App.confirm-title;
+                        color: Theme.text;
+                        font-size: Theme.font-heading;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: App.confirm-message;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-body;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                AppButton {
+                    label: "Cancel";
+                    clicked => { Actions.confirm-cancelled(); }
+                }
+                AppButton {
+                    label: App.confirm-label;
+                    primary: !App.confirm-danger;
+                    danger: App.confirm-danger;
+                    clicked => { Actions.confirm-accepted(); }
+                }
+            }
+        }
+    }
+}
+
+/// Blocking dialog shown when Start finds `host:port` already in use (SPEC §6.2): names the
+/// occupier as far as known and proposes a free port. Confirm updates the profile's port
+/// (persisted) and starts it; Cancel changes nothing.
+export component PortConflictDialog inherits Rectangle {
+    background: Theme.overlay;
+
+    backdrop := TouchArea {
+        clicked => { Actions.port-conflict-cancelled(); }
+    }
+
+    panel := Rectangle {
+        width: min(540px, root.width - 48px);
+        height: layout.preferred-height;
+        background: Theme.bg-panel;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 14px;
+        drop-shadow-color: #000000a0;
+
+        // Swallows clicks on the panel so they do not reach the backdrop.
+        TouchArea { }
+
+        layout := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                cross-axis-alignment: center;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: Theme.warning-soft;
+                    Icon {
+                        source: @image-url("icons/warning.svg");
+                        width: 17px;
+                        height: 17px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.warning;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 4px;
+                    Text {
+                        text: "Port already in use";
+                        color: Theme.text;
+                        font-size: Theme.font-heading;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Start blocked — the profile was not launched";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                    }
+                }
+            }
+
+            // Address + occupier details
+            Rectangle {
+                background: Theme.bg-input;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.border;
+                height: details.preferred-height + 24px;
+
+                details := VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: "Address";
+                            width: 92px;
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: App.port-conflict-address;
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            font-family: Theme.font-mono;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                            accessible-label: "Conflicting address " + App.port-conflict-address;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: "Occupied by";
+                            width: 92px;
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: App.port-conflict-occupier;
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: App.port-conflict-message;
+                color: Theme.text-muted;
+                font-size: Theme.font-body;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                AppButton {
+                    label: "Cancel";
+                    clicked => { Actions.port-conflict-cancelled(); }
+                }
+                AppButton {
+                    label: App.port-conflict-label;
+                    primary: true;
+                    clicked => { Actions.port-conflict-confirmed(); }
+                }
+            }
+        }
+    }
+}
+
+export component ToastView inherits Rectangle {
+    height: 38px;
+    width: toast-row.preferred-width + 28px;
+    border-radius: 10px;
+    background: App.toast-error ? #3b2226f5 : #212a36f5;
+    border-width: 1px;
+    border-color: App.toast-error ? Theme.danger-border : Theme.border-strong;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #00000080;
+
+    toast-row := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        Icon {
+            source: App.toast-error ? @image-url("icons/warning.svg") : @image-url("icons/check.svg");
+            width: 15px;
+            height: 15px;
+            colorize: App.toast-error ? Theme.danger : Theme.success;
+        }
+        Text {
+            text: App.toast-text;
+            color: Theme.text;
+            font-size: Theme.font-small;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}

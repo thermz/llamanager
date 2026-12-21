@@ -1,0 +1,652 @@
+// Main window: top bar, master profile list (left), profile detail (right) and overlays.
+export { App, Actions } from "state.slint";
+export { ProfileRow, TempFieldRow, IssueRow, BackendRow, ModelDirRow, OptionRow, ExtraArgRow, PromptRow, ChatBubble } from "state.slint";
+export { ChatWindow } from "chat.slint";
+
+import { Theme } from "theme.slint";
+import { App, Actions, ProfileRow } from "state.slint";
+import { AppButton, Icon, IconButton, Pill } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { WorkspaceChooser } from "chooser.slint";
+import { ProfileEditor } from "editor.slint";
+import { TemporaryDetail } from "temp.slint";
+import { SettingsPanel, BackendEditorDialog, PromptEditorDialog } from "settings.slint";
+import { ConfirmDialog, PortConflictDialog, ToastView } from "dialogs.slint";
+
+/// Dashed outline drawn with short segments (Slint has no native dashed border). Used by
+/// temporary profiles (SPEC §4.6: "the row is dashed").
+component DashedFrame inherits Rectangle {
+    in property <color> stroke: Theme.border-strong;
+    background: transparent;
+
+    for i in 24: Rectangle {
+        x: (parent.width / 48) * (i * 2);
+        y: 0px;
+        width: parent.width / 48;
+        height: 1px;
+        background: root.stroke;
+    }
+    for i in 24: Rectangle {
+        x: (parent.width / 48) * (i * 2);
+        y: parent.height - 1px;
+        width: parent.width / 48;
+        height: 1px;
+        background: root.stroke;
+    }
+    for i in 10: Rectangle {
+        x: 0px;
+        y: (parent.height / 20) * (i * 2);
+        width: 1px;
+        height: parent.height / 20;
+        background: root.stroke;
+    }
+    for i in 10: Rectangle {
+        x: parent.width - 1px;
+        y: (parent.height / 20) * (i * 2);
+        width: 1px;
+        height: parent.height / 20;
+        background: root.stroke;
+    }
+}
+
+component ProfileRowView {
+    in property <ProfileRow> entry;
+    in property <bool> selected;
+    callback clicked();
+
+    property <bool> is-error: root.entry.status == "error";
+    property <bool> is-pending: root.entry.status == "starting" || root.entry.status == "stopping";
+    property <bool> is-running: root.entry.status == "running";
+    property <bool> is-temporary: root.entry.temporary;
+    property <bool> is-conflict: root.entry.conflict;
+
+    Rectangle {
+        height: max(58px, row-layout.preferred-height + 2px);
+        border-radius: Theme.radius-sm;
+        accessible-role: button;
+        accessible-label: root.entry.name;
+        accessible-action-default => { root.clicked(); }
+        // Conflict rows are highlighted in light yellow (SPEC §4.6).
+        background: root.is-conflict
+            ? (root.selected ? Theme.conflict-bg-selected : Theme.conflict-bg)
+            : (root.selected ? Theme.accent-soft : (ta.has-hover ? Theme.bg-elevated : transparent));
+        border-width: 1px;
+        border-color: root.is-conflict
+            ? Theme.conflict-border
+            : (root.selected ? Theme.accent-border : transparent);
+        animate background { duration: 100ms; }
+
+        // Dashed outline for temporary profiles.
+        if root.is-temporary: DashedFrame {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            stroke: root.is-conflict
+                ? Theme.conflict-border
+                : (root.selected ? Theme.accent-border : Theme.border-strong);
+        }
+
+        // Accent bar for the selected row (saved profiles only: temporary rows are dashed).
+        if root.selected && !root.is-temporary: Rectangle {
+            x: 0;
+            y: 12px;
+            width: 3px;
+            height: parent.height - 24px;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+
+        row-layout := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: root.entry.name;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.is-temporary: Pill {
+                        label: "Temporary";
+                        fg: Theme.warning;
+                        bg: Theme.warning-soft;
+                    }
+                }
+                Text {
+                    text: root.entry.subtitle;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    overflow: elide;
+                }
+                if root.entry.runtime != "": Text {
+                    text: root.entry.runtime;
+                    color: root.is-error ? Theme.danger : (root.is-running ? Theme.success : Theme.text-faint);
+                    font-size: Theme.font-tiny;
+                    font-family: Theme.font-mono;
+                    overflow: elide;
+                }
+                if root.is-conflict: HorizontalLayout {
+                    spacing: 5px;
+                    height: 16px;
+                    cross-axis-alignment: center;
+                    Icon {
+                        source: @image-url("icons/warning.svg");
+                        width: 12px;
+                        height: 12px;
+                        colorize: Theme.conflict-text;
+                    }
+                    Text {
+                        text: "⚠️ " + root.entry.conflict-text;
+                        color: Theme.conflict-text;
+                        font-size: Theme.font-tiny;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        accessible-label: "Port conflict: " + root.entry.conflict-text;
+                    }
+                }
+            }
+
+            if root.entry.warning && !root.is-conflict: VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: @image-url("icons/warning.svg");
+                    width: 15px;
+                    height: 15px;
+                    colorize: Theme.warning;
+                    accessible-label: root.entry.warning-text;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Pill {
+                    label: root.entry.status;
+                    fg: root.is-running ? Theme.success : root.is-error ? Theme.danger : root.is-pending ? Theme.warning : Theme.text-muted;
+                    bg: root.is-running ? Theme.success-soft : root.is-error ? Theme.danger-soft : root.is-pending ? Theme.warning-soft : Theme.neutral-pill-bg;
+                }
+            }
+        }
+
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+component TopBar inherits Rectangle {
+    // Generous vertical padding so the bar content sits centered between the window top and
+    // the hairline below it (kept compact and dark).
+    height: 64px;
+    background: Theme.bg-sidebar;
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 12px;
+        cross-axis-alignment: center;
+
+        // Brand
+        HorizontalLayout {
+            spacing: 9px;
+            alignment: center;
+            cross-axis-alignment: center;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 8px;
+                background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent-border;
+                Icon {
+                    source: @image-url("icons/cube.svg");
+                    width: 16px;
+                    height: 16px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: Theme.accent;
+                }
+            }
+            Text {
+                text: "llamanager";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 700;
+            }
+        }
+
+        // Workspace path chip
+        Rectangle {
+            height: 30px;
+            horizontal-stretch: 1;
+            border-radius: 15px;
+            background: Theme.bg-input;
+            border-width: 1px;
+            border-color: Theme.border;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 7px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        source: @image-url("icons/folder.svg");
+                        width: 13px;
+                        height: 13px;
+                        colorize: Theme.text-faint;
+                    }
+                }
+                Text {
+                    text: App.workspace-path;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    font-family: Theme.font-mono;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Watcher indicator
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+            cross-axis-alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: App.watcher-state == "on"
+                    ? Theme.success
+                    : App.watcher-state == "error" ? Theme.danger : Theme.text-faint;
+            }
+            Text {
+                text: App.watcher-note;
+                color: Theme.text-muted;
+                font-size: Theme.font-small;
+            }
+        }
+
+        AppButton {
+            label: "Refresh";
+            icon: @image-url("icons/refresh.svg");
+            clicked => { Actions.refresh-requested(); }
+        }
+        AppButton {
+            label: "Settings";
+            icon: @image-url("icons/settings.svg");
+            clicked => { Actions.open-settings(); }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+}
+
+component Sidebar inherits Rectangle {
+    width: 318px;
+    background: Theme.bg-sidebar;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Sidebar header
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 14px;
+            padding-top: 16px;
+            padding-bottom: 10px;
+            spacing: 8px;
+
+            Text {
+                text: "Profiles";
+                color: Theme.text;
+                font-size: Theme.font-heading;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Pill {
+                label: "" + App.profiles.length;
+                fg: Theme.text-muted;
+                bg: Theme.neutral-pill-bg;
+            }
+        }
+
+        // Profile list
+        profiles-scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(list.preferred-height, self.height);
+
+            list := VerticalLayout {
+                width: 100%;
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 2px;
+                padding-bottom: 12px;
+                spacing: 4px;
+                // Pack rows at the top instead of spreading them over the sidebar height.
+                alignment: start;
+
+                if App.profiles.length == 0: VerticalLayout {
+                    padding-top: 36px;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "No profiles yet";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Create a profile with New Profile, or drop a JSON file into profiles/ — it appears here after refresh.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                for p in App.profiles: ProfileRowView {
+                    entry: p;
+                    selected: App.selected-id == p.id;
+                    clicked => { Actions.profile-selected(p.id); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // Footer: New Profile
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+
+            AppButton {
+                label: "New Profile";
+                icon: @image-url("icons/plus.svg");
+                primary: true;
+                horizontal-stretch: 1;
+                clicked => { Actions.new-profile-requested(); }
+            }
+        }
+    }
+}
+
+component IssuesBanner {
+    Rectangle {
+        background: Theme.warning-soft;
+
+        VerticalLayout {
+            spacing: 8px;
+            padding-top: 11px;
+            padding-bottom: 11px;
+
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 18px;
+                spacing: 9px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        source: @image-url("icons/warning.svg");
+                        width: 16px;
+                        height: 16px;
+                        colorize: Theme.warning;
+                    }
+                }
+                Text {
+                    text: "Configuration issues (" + App.issues.length + ") — invalid files are ignored; fix them, then Refresh (or wait for the watcher).";
+                    color: Theme.warning;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    accessible-name: "Dismiss issues";
+                    clicked => { Actions.dismiss-issues(); }
+                }
+            }
+
+            ScrollView {
+                height: min(max(App.issues.length * 20px + 10px, 50px), 104px);
+                content-width: self.width;
+                content-height: issues-list.preferred-height;
+                content-x: 0px;
+
+                issues-list := VerticalLayout {
+                    width: 100%;
+                    padding-left: 49px;
+                    padding-right: 24px;
+                    padding-bottom: 4px;
+                    spacing: 3px;
+
+                    for issue in App.issues: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Rectangle {
+                            width: 4px;
+                            height: 4px;
+                            border-radius: 2px;
+                            background: Theme.warning;
+                            y: 7px;
+                        }
+                        Text {
+                            text: issue.text;
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            font-family: Theme.font-mono;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.warning-border;
+        }
+    }
+}
+
+component EmptyDetail {
+    VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            VerticalLayout {
+                width: 460px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 64px;
+                        height: 64px;
+                        border-radius: 32px;
+                        background: Theme.bg-panel;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        Icon {
+                            source: @image-url("icons/cube.svg");
+                            width: 28px;
+                            height: 28px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            colorize: Theme.text-faint;
+                        }
+                    }
+                }
+                Text {
+                    text: "No profile selected";
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Select a profile on the left to edit it and see its launch command, or create a new one. Profiles and Local Backends can also be written as JSON files by hand or by an agent — they are picked up on Refresh or automatically by the watcher.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    padding-top: 4px;
+                    AppButton {
+                        label: "New Profile";
+                        icon: @image-url("icons/plus.svg");
+                        primary: true;
+                        clicked => { Actions.new-profile-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MainView {
+    VerticalLayout {
+        spacing: 0px;
+
+        TopBar { }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            Sidebar { }
+
+            Rectangle { width: 1px; background: Theme.border; }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg;
+
+                VerticalLayout {
+                    spacing: 0px;
+
+                    if App.issues.length > 0: IssuesBanner { }
+
+                    if App.temp-open: TemporaryDetail {
+                        vertical-stretch: 1;
+                        horizontal-stretch: 1;
+                    }
+
+                    if !App.temp-open && App.editor-open: ProfileEditor {
+                        vertical-stretch: 1;
+                        horizontal-stretch: 1;
+                    }
+
+                    if !App.temp-open && !App.editor-open: EmptyDetail {
+                        vertical-stretch: 1;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "llamanager";
+    preferred-width: 1280px;
+    preferred-height: 830px;
+    min-width: 1040px;
+    min-height: 680px;
+    background: Theme.bg;
+
+    if App.show-chooser: WorkspaceChooser {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if !App.show-chooser: MainView {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if App.settings-open: SettingsPanel {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if App.backend-editor-open: BackendEditorDialog {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if App.prompt-editor-open: PromptEditorDialog {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if App.confirm-open: ConfirmDialog {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    if App.port-conflict-open: PortConflictDialog {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+    }
+
+    // Bottom-left of the detail area: never covers the footer action buttons.
+    if App.toast-visible: ToastView {
+        x: 338px;
+        y: root.height - self.height - 20px;
+    }
+}

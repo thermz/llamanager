@@ -1,0 +1,733 @@
+// Profile detail / editor: runtime bar (state, PID, uptime, Start/Stop/Restart/Chat), base
+// fields, schema-driven options form, extra args and live command preview.
+import { Theme } from "theme.slint";
+import { App, Actions, ExtraArgRow, OptionRow } from "state.slint";
+import { AppButton, Card, Icon, IconButton, Notice, Pill, TextField, ToggleSwitch } from "widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+
+component FieldLabel inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-small;
+    font-weight: 600;
+}
+
+component FieldError inherits Text {
+    color: Theme.danger;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+component FieldHint inherits Text {
+    color: Theme.text-faint;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+component SectionTitle inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-heading;
+    font-weight: 700;
+}
+
+/// One schema option row: label + CLI flag + help on the left, typed control on the right.
+component OptionRowView inherits Rectangle {
+    in property <OptionRow> entry;
+    in property <int> option-index;
+    background: transparent;
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        spacing: 6px;
+
+        if root.entry.show-group: HorizontalLayout {
+            height: 38px;
+            padding-top: 14px;
+            spacing: 8px;
+            Text {
+                text: root.entry.group;
+                color: Theme.text-faint;
+                font-size: Theme.font-tiny;
+                font-weight: 800;
+                letter-spacing: 1.2px;
+                vertical-alignment: bottom;
+            }
+            Rectangle {
+                height: 1px;
+                horizontal-stretch: 1;
+                background: Theme.border;
+                y: (parent.height - self.height) / 2 + 6px;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 18px;
+            horizontal-stretch: 1;
+
+            // ---- Left: labels & help ----
+            VerticalLayout {
+                min-width: 410px;
+                max-width: 410px;
+                horizontal-stretch: 0;
+                spacing: 3px;
+                padding-top: 7px;
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    Text {
+                        text: root.entry.label;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.entry.cli;
+                        color: Theme.text-faint;
+                        font-size: Theme.font-tiny;
+                        font-family: Theme.font-mono;
+                        vertical-alignment: center;
+                    }
+                    if root.entry.is-set: Rectangle {
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                        y: (parent.height - self.height) / 2;
+                    }
+                }
+                Text {
+                    text: root.entry.help;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+            }
+
+            // ---- Right: typed control ----
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 200px;
+                spacing: 4px;
+                alignment: start;
+
+                if root.entry.kind == "bool": HorizontalLayout {
+                    spacing: 8px;
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    ToggleSwitch {
+                        checked: root.entry.bool-value;
+                        accessible-name: "Option " + root.entry.key;
+                        toggled(v) => { Actions.option-bool-toggled(root.option-index, v); }
+                    }
+                    Text {
+                        text: root.entry.bool-value ? "On" : "Off";
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.entry.is-set ? "set in profile" : "default";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-tiny;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.entry.is-set: IconButton {
+                        icon: @image-url("icons/reset.svg");
+                        accessible-name: "Reset " + root.entry.key + " to default";
+                        clicked => { Actions.option-reset(root.option-index); }
+                    }
+                }
+
+                if root.entry.kind == "enum": HorizontalLayout {
+                    spacing: 6px;
+                    height: 34px;
+                    horizontal-stretch: 1;
+                    for v[i] in root.entry.enum-values: Rectangle {
+                        height: 30px;
+                        min-width: enum-label.preferred-width + 20px;
+                        border-radius: Theme.radius-sm;
+                        accessible-role: button;
+                        accessible-label: "Enum " + root.entry.key + " = " + v;
+                        accessible-action-default => { Actions.option-enum-selected(root.option-index, i); }
+                        background: root.entry.enum-index == i
+                            ? (root.entry.is-set ? Theme.accent-soft : Theme.bg-hover)
+                            : Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: root.entry.enum-index == i
+                            ? (root.entry.is-set ? Theme.accent-border : Theme.border-strong)
+                            : Theme.border;
+
+                        enum-label := Text {
+                            text: v;
+                            color: root.entry.enum-index == i
+                                ? (root.entry.is-set ? Theme.accent : Theme.text)
+                                : Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Actions.option-enum-selected(root.option-index, i); }
+                        }
+                    }
+                    Text {
+                        text: root.entry.is-set ? "" : "default";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-tiny;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.entry.is-set: IconButton {
+                        icon: @image-url("icons/reset.svg");
+                        accessible-name: "Reset " + root.entry.key + " to default";
+                        clicked => { Actions.option-reset(root.option-index); }
+                    }
+                }
+
+                if root.entry.kind == "number" || root.entry.kind == "string": HorizontalLayout {
+                    spacing: 6px;
+                    horizontal-stretch: 1;
+                    TextField {
+                        text: root.entry.value-text;
+                        placeholder: root.entry.placeholder;
+                        accessible-name: "Option " + root.entry.key;
+                        invalid: root.entry.error != "";
+                        monospace: true;
+                        horizontal-stretch: 1;
+                        edited(text) => { Actions.option-text-edited(root.option-index, text); }
+                    }
+                    if root.entry.is-set: IconButton {
+                        icon: @image-url("icons/reset.svg");
+                        accessible-name: "Reset " + root.entry.key + " to default";
+                        clicked => { Actions.option-reset(root.option-index); }
+                    }
+                }
+
+                if root.entry.kind != "bool" && root.entry.kind != "enum":
+                    Text {
+                        text: root.entry.error != "" ? root.entry.error : root.entry.default-text;
+                        color: root.entry.error != "" ? Theme.danger : Theme.text-faint;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+            }
+        }
+    }
+}
+
+component ExtraArgRowView {
+    in property <ExtraArgRow> entry;
+    in property <int> count;
+
+    VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 6px;
+
+            Text {
+                text: "#" + (root.entry.index + 1);
+                color: Theme.text-faint;
+                font-size: Theme.font-small;
+                font-family: Theme.font-mono;
+                width: 28px;
+                vertical-alignment: center;
+                horizontal-alignment: end;
+            }
+            TextField {
+                text: root.entry.value;
+                placeholder: "--flag or value";
+                accessible-name: "Extra argument " + (root.entry.index + 1);
+                invalid: root.entry.error != "";
+                monospace: true;
+                horizontal-stretch: 1;
+                edited(text) => { Actions.extra-arg-edited(root.entry.index, text); }
+            }
+            IconButton {
+                icon: @image-url("icons/up.svg");
+                active: root.entry.index > 0;
+                accessible-name: "Move argument up";
+                clicked => { Actions.extra-arg-moved(root.entry.index, -1); }
+            }
+            IconButton {
+                icon: @image-url("icons/down.svg");
+                active: root.entry.index < root.count - 1;
+                accessible-name: "Move argument down";
+                clicked => { Actions.extra-arg-moved(root.entry.index, 1); }
+            }
+            IconButton {
+                icon: @image-url("icons/trash.svg");
+                accessible-name: "Remove argument";
+                clicked => { Actions.extra-arg-removed(root.entry.index); }
+            }
+        }
+        if root.entry.error != "": Text {
+            text: root.entry.error;
+            color: Theme.danger;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component ProfileEditor inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // ------------------------------ Header ------------------------------
+        HorizontalLayout {
+            padding-left: 26px;
+            padding-right: 26px;
+            padding-top: 18px;
+            padding-bottom: 14px;
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    Text {
+                        text: App.draft-is-new ? "New Profile" : (App.draft-name == "" ? "Untitled profile" : App.draft-name);
+                        color: Theme.text;
+                        font-size: Theme.font-title;
+                        font-weight: 700;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Pill {
+                        label: App.runtime-state;
+                        fg: App.runtime-state == "running"
+                            ? Theme.success
+                            : App.runtime-state == "error"
+                                ? Theme.danger
+                                : App.runtime-state == "starting" || App.runtime-state == "stopping"
+                                    ? Theme.warning
+                                    : Theme.text-muted;
+                        bg: App.runtime-state == "running"
+                            ? Theme.success-soft
+                            : App.runtime-state == "error"
+                                ? Theme.danger-soft
+                                : App.runtime-state == "starting" || App.runtime-state == "stopping"
+                                    ? Theme.warning-soft
+                                    : Theme.neutral-pill-bg;
+                    }
+                    if App.draft-dirty: Pill {
+                        label: "UNSAVED";
+                        fg: Theme.warning;
+                        bg: Theme.warning-soft;
+                    }
+                }
+                Text {
+                    text: App.draft-id == "" ? "ID will be generated from the name when saved" : "profiles/" + App.draft-id + ".json";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-small;
+                    font-family: Theme.font-mono;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // ------------------------------ Runtime bar (D2) ------------------------------
+        // Sticky: process state, PID, uptime, address and Start / Stop / Restart actions.
+        Rectangle {
+            background: Theme.bg-sidebar;
+            height: runtime-bar.preferred-height;
+
+            runtime-bar := VerticalLayout {
+            spacing: 0px;
+
+            HorizontalLayout {
+                padding-left: 26px;
+                padding-right: 22px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 12px;
+
+                Pill {
+                    label: App.runtime-state;
+                    fg: App.runtime-state == "running"
+                        ? Theme.success
+                        : App.runtime-state == "error"
+                            ? Theme.danger
+                            : App.runtime-state == "starting" || App.runtime-state == "stopping"
+                                ? Theme.warning
+                                : Theme.text-muted;
+                    bg: App.runtime-state == "running"
+                        ? Theme.success-soft
+                        : App.runtime-state == "error"
+                            ? Theme.danger-soft
+                            : App.runtime-state == "starting" || App.runtime-state == "stopping"
+                                ? Theme.warning-soft
+                                : Theme.neutral-pill-bg;
+                }
+                Text {
+                    text: App.runtime-pid == "" ? "No process" : "PID " + App.runtime-pid;
+                    color: App.runtime-pid == "" ? Theme.text-faint : Theme.text;
+                    font-size: Theme.font-small;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    accessible-label: App.runtime-pid == "" ? "No process" : "Process ID " + App.runtime-pid;
+                }
+                if App.runtime-uptime != "": Text {
+                    text: "up " + App.runtime-uptime;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    accessible-label: "Uptime " + App.runtime-uptime;
+                }
+                Text {
+                    text: App.runtime-address;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                    font-family: Theme.font-mono;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if App.runtime-note != "": Text {
+                    text: App.runtime-note;
+                    color: Theme.warning;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if App.runtime-note == "": Rectangle { horizontal-stretch: 1; }
+
+                AppButton {
+                    label: "Start";
+                    primary: true;
+                    active: App.can-start;
+                    accessible-name: "Start";
+                    clicked => { Actions.start-profile(); }
+                }
+                AppButton {
+                    label: "Stop";
+                    danger: true;
+                    active: App.can-stop;
+                    accessible-name: "Stop";
+                    clicked => { Actions.stop-profile(); }
+                }
+                AppButton {
+                    label: "Restart";
+                    active: App.can-restart;
+                    accessible-name: "Restart";
+                    clicked => { Actions.restart-profile(); }
+                }
+                // Chat (D4): enabled only when the profile is running and the adapter supports chat.
+                AppButton {
+                    label: "Chat";
+                    active: App.can-chat;
+                    accessible-name: "Chat";
+                    clicked => { Actions.open-chat(); }
+                }
+            }
+
+            if App.runtime-error != "": VerticalLayout {
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-bottom: 10px;
+                Notice {
+                    text: App.runtime-error;
+                    level: "error";
+                }
+            }
+            }
+        }
+
+        Rectangle { height: 1px; background: Theme.border; }
+
+        // ------------------------------ Scrollable body ------------------------------
+        body-scroll := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: body.preferred-height;
+
+            body := VerticalLayout {
+                width: 100%;
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-top: 18px;
+                padding-bottom: 30px;
+                spacing: 16px;
+
+                if App.error-save != "": Notice { text: App.error-save; level: "error"; }
+
+                // ------------------------------ General ------------------------------
+                Card {
+                    gap: 14px;
+                    SectionTitle { text: "General"; }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        FieldLabel { text: "Name"; }
+                        TextField {
+                            text <=> App.draft-name;
+                            placeholder: "Profile name";
+                            accessible-name: "Name";
+                            invalid: App.error-name != "";
+                            edited(text) => { Actions.name-edited(text); }
+                        }
+                        if App.error-name != "": FieldError { text: App.error-name; }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        FieldLabel { text: "Local Backend"; }
+                        if App.has-backends: ComboBox {
+                            model: App.backend-labels;
+                            current-index <=> App.backend-index;
+                            selected(value) => { Actions.backend-selected(self.current-index); }
+                        }
+                        if !App.has-backends: Rectangle {
+                            height: 48px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.warning-soft;
+                            border-width: 1px;
+                            border-color: Theme.warning-border;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                spacing: 10px;
+                                Text {
+                                    text: "No Local Backends configured yet. Create one in Settings to link this profile to an engine.";
+                                    color: Theme.warning;
+                                    font-size: Theme.font-small;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                AppButton {
+                                    label: "Open Settings";
+                                    small: true;
+                                    clicked => { Actions.open-settings(); }
+                                }
+                            }
+                        }
+                        if App.error-backend != "": FieldError { text: App.error-backend; }
+                        if App.backend-note != "": FieldHint { text: "⚠ " + App.backend-note; color: Theme.warning; }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Model (.gguf)"; horizontal-stretch: 1; vertical-alignment: center; }
+                            AppButton {
+                                label: "Browse…";
+                                icon: @image-url("icons/folder.svg");
+                                small: true;
+                                clicked => { Actions.browse-model(); }
+                            }
+                        }
+                        TextField {
+                            text <=> App.draft-model;
+                            placeholder: "/path/to/model.gguf";
+                            accessible-name: "Model path";
+                            invalid: App.error-model != "";
+                            monospace: true;
+                            edited(text) => { Actions.model-edited(text); }
+                        }
+                        if App.error-model != "": FieldError { text: App.error-model; }
+                        if App.model-note != "": Text {
+                            text: App.model-note;
+                            color: App.model-note-level == "error" ? Theme.danger : Theme.warning;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            FieldLabel { text: "Quick list"; vertical-alignment: center; }
+                            ComboBox {
+                                model: App.model-quick-labels;
+                                current-index <=> App.model-quick-index;
+                                enabled: App.model-quick-enabled;
+                                horizontal-stretch: 1;
+                                selected(value) => { Actions.model-quick-selected(self.current-index); }
+                            }
+                        }
+                        FieldHint { text: App.model-quick-hint; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            horizontal-stretch: 12;
+                            spacing: 6px;
+                            FieldLabel { text: "Host"; }
+                            TextField {
+                                text <=> App.draft-host;
+                                placeholder: "127.0.0.1";
+                                accessible-name: "Host";
+                                invalid: App.error-host != "";
+                                monospace: true;
+                                edited(text) => { Actions.host-edited(text); }
+                            }
+                            if App.error-host != "": FieldError { text: App.error-host; }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 5;
+                            spacing: 6px;
+                            FieldLabel { text: "Port"; }
+                            TextField {
+                                text <=> App.draft-port;
+                                placeholder: "8080";
+                                accessible-name: "Port";
+                                invalid: App.error-port != "";
+                                monospace: true;
+                                edited(text) => { Actions.port-edited(text); }
+                            }
+                            if App.error-port != "": FieldError { text: App.error-port; }
+                        }
+                    }
+                }
+
+                // ------------------------------ Common options ------------------------------
+                Card {
+                    gap: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionTitle { text: "Common options"; horizontal-stretch: 1; }
+                        Pill {
+                            label: "llama.cpp schema";
+                            fg: Theme.text-muted;
+                            bg: Theme.neutral-pill-bg;
+                        }
+                    }
+                    FieldHint { text: "Generated from the adapter schema. A value is written to the profile JSON (and emitted on the command line) only when set; empty fields leave the key out so the engine default applies. Ranges and allowed values are validated as you type."; }
+                    if App.options-error != "": Notice { text: App.options-error; level: "error"; }
+                    if App.options.length == 0: FieldHint { text: "Select a Local Backend to load the option schema of its adapter."; }
+                    for opt[idx] in App.options: OptionRowView {
+                        entry: opt;
+                        option-index: idx;
+                    }
+                }
+
+                // ------------------------------ Extra arguments ------------------------------
+                Card {
+                    gap: 10px;
+                    SectionTitle { text: "Extra arguments"; }
+                    FieldHint { text: "Appended verbatim to the generated command after the common options, in this order. Use them for flags not covered by the schema above (e.g. --cache-type-k q8_0)."; }
+                    if App.extra-args.length == 0: Text {
+                        text: "No extra arguments.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small;
+                    }
+                    for argument[idx] in App.extra-args: ExtraArgRowView {
+                        entry: argument;
+                        count: App.extra-args.length;
+                    }
+                    Notice { text: App.error-extra-args; level: "error"; }
+                    HorizontalLayout {
+                        alignment: start;
+                        AppButton {
+                            label: "Add argument";
+                            icon: @image-url("icons/plus.svg");
+                            ghost: true;
+                            small: true;
+                            clicked => { Actions.extra-arg-added(); }
+                        }
+                    }
+                }
+
+                // ------------------------------ Command preview ------------------------------
+                Card {
+                    gap: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SectionTitle { text: "Command preview"; horizontal-stretch: 1; vertical-alignment: center; }
+                        AppButton {
+                            label: "Copy";
+                            icon: @image-url("icons/copy.svg");
+                            small: true;
+                            active: App.preview-copy-enabled;
+                            clicked => { Actions.copy-command(); }
+                        }
+                    }
+                    if App.command-preview-error != "": Notice {
+                        text: App.command-preview-error;
+                        level: "error";
+                    }
+                    Rectangle {
+                        height: preview-text.preferred-height + 24px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border;
+
+                        preview-text := Text {
+                            x: 12px;
+                            y: 12px;
+                            width: parent.width - 24px;
+                            text: App.command-preview;
+                            color: App.command-preview == "" ? Theme.text-faint : Theme.text;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if App.command-preview == "" && App.command-preview-error == "": Text {
+                        text: "Select a Local Backend and enter a model path to preview the launch command. The executable is resolved and validated live; save the profile to enable Start.";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // ------------------------------ Footer action bar ------------------------------
+        Rectangle { height: 1px; background: Theme.border; }
+        HorizontalLayout {
+            padding-left: 26px;
+            padding-right: 26px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+
+            Text {
+                text: App.draft-dirty ? "You have unsaved changes" : (App.draft-is-new ? "Not saved yet" : "All changes saved");
+                color: App.draft-dirty ? Theme.warning : Theme.text-faint;
+                font-size: Theme.font-small;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            AppButton {
+                label: "Revert";
+                ghost: true;
+                active: App.draft-dirty;
+                clicked => { Actions.revert-profile(); }
+            }
+            AppButton {
+                label: "Duplicate";
+                active: !App.draft-is-new && !App.draft-dirty;
+                clicked => { Actions.duplicate-profile(); }
+            }
+            if !App.draft-is-new: AppButton {
+                label: "Delete";
+                icon: @image-url("icons/trash.svg");
+                danger: true;
+                clicked => { Actions.delete-profile(); }
+            }
+            AppButton {
+                label: "Save Profile";
+                icon: @image-url("icons/check.svg");
+                primary: true;
+                active: App.draft-dirty || App.draft-is-new;
+                clicked => { Actions.save-profile(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,676 @@
+// Chat window (D4, SPEC §6.3): separate window opened from a running profile.
+// Resizable left sidebar (system prompt import + editable prompt + session parameters) and
+// central chat area with bubbles, streaming, decode speed, New chat and Stop generation.
+// The conversation is ephemeral: it lives in memory and is cleared when the window closes.
+import { Theme } from "theme.slint";
+import { App, Actions, ChatBubble } from "state.slint";
+import { AppButton, Icon, Notice, Pill, SelectableText, TextArea, TextField } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+component SideLabel inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-small;
+    font-weight: 600;
+}
+
+/// One chat bubble: user messages on the right (accent), model messages on the left (panel).
+/// Model thinking is shown above the answer in its own collapsible section; both texts are
+/// read-only selectable text so they can be selected and copied with the OS shortcuts.
+component ChatBubbleView inherits Rectangle {
+    in property <ChatBubble> bubble;
+    property <bool> is-user: root.bubble.role == "user";
+    property <bool> has-thinking: !root.is-user && root.bubble.thinking != "";
+    // Assistant messages stopped/errored while still thinking have no answer text: hide the
+    // empty answer bubble and keep only the thinking section (and the error/stopped meta line).
+    property <bool> show-answer: root.is-user || root.bubble.text != "" || root.bubble.meta-kind == "streaming";
+    // Expanded while the response streams, collapsed once finished. Clicking the header
+    // assigns the property, detaching the binding so the user's toggle sticks.
+    property <bool> thinking-open: root.bubble.thinking-streaming;
+    property <length> panel-width: min(root.width * 0.72, 720px);
+
+    width: 100%;
+    height: bubble-col.preferred-height;
+
+    HorizontalLayout {
+        alignment: root.is-user ? end : start;
+
+        bubble-col := VerticalLayout {
+            spacing: 6px;
+            alignment: root.is-user ? end : start;
+
+            if root.has-thinking: Rectangle {
+                width: root.panel-width;
+                height: thinking-col.preferred-height;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-sidebar;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                thinking-col := VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 9px;
+                    padding-bottom: 10px;
+                    spacing: 6px;
+
+                    thinking-header := Rectangle {
+                        height: 22px;
+                        background: transparent;
+                        accessible-role: button;
+                        accessible-label: root.thinking-open ? "Hide thinking" : "Show thinking";
+                        accessible-description: root.bubble.thinking-label;
+                        accessible-expandable: true;
+                        accessible-expanded: root.thinking-open;
+                        accessible-action-default => { root.thinking-open = !root.thinking-open; }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Icon {
+                                source: root.thinking-open
+                                    ? @image-url("icons/down.svg")
+                                    : @image-url("icons/right.svg");
+                                width: 12px;
+                                height: 12px;
+                                colorize: Theme.text-muted;
+                            }
+                            Text {
+                                text: root.bubble.thinking-label;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-small;
+                                font-weight: 600;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.thinking-open ? "Hide" : "Show";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-tiny;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.thinking-open = !root.thinking-open; }
+                        }
+                    }
+
+                    if root.thinking-open: SelectableText {
+                        text: root.bubble.thinking;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        accessible-label: "Assistant thinking: " + root.bubble.thinking;
+                    }
+                }
+            }
+
+            bubble-rect := Rectangle {
+                visible: root.show-answer;
+                width: min(root.width * 0.72, max(120px, bubble-text.preferred-width + 30px));
+                height: root.show-answer ? bubble-text.preferred-height + 22px : 0px;
+                border-radius: Theme.radius-lg;
+                background: root.is-user ? Theme.accent : Theme.bg-panel;
+                border-width: root.is-user ? 0px : 1px;
+                border-color: Theme.border;
+
+                bubble-text := SelectableText {
+                    x: 15px;
+                    y: 11px;
+                    width: parent.width - 30px;
+                    height: self.preferred-height;
+                    text: root.bubble.text == "" && root.bubble.meta-kind == "streaming" ? "…" : root.bubble.text;
+                    color: root.is-user ? Theme.text-on-accent : Theme.text;
+                    font-size: Theme.font-body;
+                    accessible-label: (root.is-user ? "You: " : "Assistant: ") + root.bubble.text;
+                }
+            }
+
+            if root.bubble.meta != "": Text {
+                width: max(bubble-rect.width, min(root.width * 0.6, 420px));
+                text: root.bubble.meta;
+                color: root.bubble.meta-kind == "streaming"
+                    ? Theme.text-muted
+                    : root.bubble.meta-kind == "server"
+                        ? Theme.success
+                        : root.bubble.meta-kind == "estimated"
+                            ? Theme.warning
+                            : Theme.text-faint;
+                font-size: Theme.font-tiny;
+                font-family: Theme.font-mono;
+                horizontal-alignment: root.is-user ? right : left;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+/// Resizable sidebar splitter (drag horizontally; the controller clamps the width).
+component Splitter inherits Rectangle {
+    in property <length> sidebar-width;
+    callback resized(length);
+
+    width: 7px;
+    background: splitter-ta.has-hover || splitter-ta.pressed ? Theme.accent-soft : Theme.bg;
+    property <length> last-x: 0px;
+    property <bool> dragging: false;
+
+    Rectangle {
+        x: (parent.width - 1px) / 2;
+        width: 1px;
+        height: parent.height;
+        background: Theme.border;
+    }
+
+    splitter-ta := TouchArea {
+        mouse-cursor: ew-resize;
+        moved => {
+            if (!root.dragging) {
+                root.dragging = true;
+                root.last-x = self.mouse-x;
+            } else {
+                root.resized(root.sidebar-width + (self.mouse-x - root.last-x));
+                root.last-x = self.mouse-x;
+            }
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                root.dragging = false;
+            }
+        }
+    }
+}
+
+component ParamField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> value;
+    in property <string> accessible-name;
+    callback edited(string);
+
+    spacing: 3px;
+    horizontal-stretch: 1;
+
+    Text {
+        text: root.label;
+        color: Theme.text-faint;
+        font-size: Theme.font-tiny;
+        font-weight: 600;
+    }
+    TextField {
+        text <=> root.value;
+        accessible-name: root.accessible-name;
+        monospace: true;
+        font-size: Theme.font-small;
+        placeholder: "unset";
+        edited(t) => { root.edited(t); }
+    }
+}
+
+export component ChatWindow inherits Window {
+    title: App.chat-title;
+    preferred-width: 1180px;
+    preferred-height: 860px;
+    min-width: 900px;
+    min-height: 640px;
+    background: Theme.bg;
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        spacing: 0px;
+
+        // ============================== Left sidebar ==============================
+        Rectangle {
+            // Narrower than the central chat by default (360px vs ~810px) and clamped to
+            // 260px .. 45% of the window width.
+            width: max(260px, min(App.chat-sidebar-width, root.width * 0.45));
+            background: Theme.bg-sidebar;
+            clip: true;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                // Sidebar header
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    padding-top: 14px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: "Chat setup";
+                        color: Theme.text;
+                        font-size: Theme.font-heading;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Pill {
+                        label: App.chat-ready ? "ready" : "offline";
+                        fg: App.chat-ready ? Theme.success : Theme.danger;
+                        bg: App.chat-ready ? Theme.success-soft : Theme.danger-soft;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+
+                sidebar-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: sidebar-content.preferred-height;
+
+                    sidebar-content := VerticalLayout {
+                        width: 100%;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 12px;
+                        padding-bottom: 16px;
+                        spacing: 14px;
+
+                        // ----- System prompt import from the library -----
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SideLabel {
+                                    text: "Import system prompt";
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Pill {
+                                    label: "" + App.chat-prompt-rows.length + " shown";
+                                    fg: Theme.text-muted;
+                                    bg: Theme.neutral-pill-bg;
+                                }
+                            }
+                            TextField {
+                                text <=> App.chat-prompt-search;
+                                placeholder: "Search prompts by text or tag…";
+                                accessible-name: "Chat prompt search";
+                                font-size: Theme.font-small;
+                                edited(t) => { Actions.chat-prompt-search-edited(t); }
+                            }
+                            ScrollView {
+                                height: 34px;
+                                content-width: chat-tag-row.preferred-width;
+                                content-height: self.height;
+                                horizontal-stretch: 1;
+                                chat-tag-row := HorizontalLayout {
+                                    spacing: 6px;
+                                    height: 28px;
+                                    AppButton {
+                                        label: "All tags";
+                                        small: true;
+                                        primary: App.chat-tag-filter == "";
+                                        ghost: App.chat-tag-filter != "";
+                                        accessible-name: "Filter by tag all";
+                                        clicked => { Actions.chat-tag-filter-selected(""); }
+                                    }
+                                    for t in App.chat-tags: AppButton {
+                                        label: t;
+                                        small: true;
+                                        primary: App.chat-tag-filter == t;
+                                        ghost: App.chat-tag-filter != t;
+                                        accessible-name: "Filter by tag " + t;
+                                        clicked => { Actions.chat-tag-filter-selected(t); }
+                                    }
+                                }
+                            }
+                            if App.chat-prompt-rows.length == 0: Text {
+                                text: "No prompts match. Add prompts to the library in Settings.";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-small;
+                                wrap: word-wrap;
+                            }
+                            ScrollView {
+                                visible: App.chat-prompt-rows.length > 0;
+                                height: min(App.chat-prompt-rows.length * 46px, 190px);
+                                content-width: self.width;
+                                content-height: chat-prompt-list.preferred-height;
+                                chat-prompt-list := VerticalLayout {
+                                    width: 100%;
+                                    spacing: 4px;
+                                    for p in App.chat-prompt-rows: Rectangle {
+                                        height: 42px;
+                                        border-radius: Theme.radius-sm;
+                                        background: p.active ? Theme.accent-soft : Theme.bg-panel;
+                                        border-width: 1px;
+                                        border-color: p.active ? Theme.accent-border : Theme.border;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 5px;
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                spacing: 2px;
+                                                horizontal-stretch: 1;
+                                                Text {
+                                                    text: p.name;
+                                                    color: Theme.text;
+                                                    font-size: Theme.font-small;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: (p.tags == "" ? "untagged" : p.tags) + " — " + p.preview;
+                                                    color: Theme.text-faint;
+                                                    font-size: Theme.font-tiny;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                            AppButton {
+                                                label: "Import";
+                                                small: true;
+                                                primary: !p.active;
+                                                ghost: p.active;
+                                                accessible-name: "Import prompt " + p.name;
+                                                clicked => { Actions.chat-import-prompt(p.id); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if App.chat-imported-name != "": Text {
+                                text: "Imported \"" + App.chat-imported-name + "\" — copied into the prompt below; the library is unchanged.";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-tiny;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        // ----- Editable system prompt (session only) -----
+                        VerticalLayout {
+                            spacing: 6px;
+                            SideLabel { text: "System prompt (editable on the fly)"; }
+                            TextArea {
+                                height: 146px;
+                                text <=> App.chat-system-prompt;
+                                placeholder: "Optional system instructions for the model. Import a prompt above or type here — edits apply to the next message and never modify the library or the profile.";
+                                accessible-name: "System prompt";
+                                edited(t) => { Actions.chat-system-prompt-edited(t); }
+                            }
+                            Text {
+                                text: "Not tied to the profile. Changes apply to the next message you send.";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-tiny;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Theme.border; }
+
+                        // ----- Session parameters -----
+                        VerticalLayout {
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                SideLabel {
+                                    text: "Parameters (session only)";
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                AppButton {
+                                    label: "Reset defaults";
+                                    icon: @image-url("icons/reset.svg");
+                                    small: true;
+                                    ghost: true;
+                                    accessible-name: "Reset defaults";
+                                    clicked => { Actions.chat-reset-defaults(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ParamField {
+                                    label: "Temperature";
+                                    value <=> App.chat-param-temperature;
+                                    accessible-name: "Parameter temperature";
+                                    edited(t) => { Actions.chat-param-edited("temperature", t); }
+                                }
+                                ParamField {
+                                    label: "Top-p";
+                                    value <=> App.chat-param-top-p;
+                                    accessible-name: "Parameter top_p";
+                                    edited(t) => { Actions.chat-param-edited("top_p", t); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ParamField {
+                                    label: "Top-k";
+                                    value <=> App.chat-param-top-k;
+                                    accessible-name: "Parameter top_k";
+                                    edited(t) => { Actions.chat-param-edited("top_k", t); }
+                                }
+                                ParamField {
+                                    label: "Min-p";
+                                    value <=> App.chat-param-min-p;
+                                    accessible-name: "Parameter min_p";
+                                    edited(t) => { Actions.chat-param-edited("min_p", t); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                ParamField {
+                                    label: "Repeat penalty";
+                                    value <=> App.chat-param-repeat-penalty;
+                                    accessible-name: "Parameter repeat_penalty";
+                                    edited(t) => { Actions.chat-param-edited("repeat_penalty", t); }
+                                }
+                                ParamField {
+                                    label: "Max tokens";
+                                    value <=> App.chat-param-max-tokens;
+                                    accessible-name: "Parameter max_tokens";
+                                    edited(t) => { Actions.chat-param-edited("max_tokens", t); }
+                                }
+                            }
+
+                            if App.chat-params-error != "": Text {
+                                text: App.chat-params-error;
+                                color: Theme.danger;
+                                font-size: Theme.font-tiny;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: App.chat-params-defaults-note;
+                                color: Theme.text-faint;
+                                font-size: Theme.font-tiny;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================== Splitter ==============================
+        Splitter {
+            sidebar-width: App.chat-sidebar-width;
+            resized(w) => { Actions.chat-sidebar-resized(w); }
+        }
+
+        // ============================== Central chat ==============================
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.bg;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                // Header
+                Rectangle {
+                    height: 64px;
+                    background: Theme.bg-sidebar;
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 3px;
+                            horizontal-stretch: 1;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: App.chat-profile-name == "" ? "Chat" : App.chat-profile-name;
+                                    color: Theme.text;
+                                    font-size: Theme.font-heading;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Pill {
+                                        label: App.chat-ready ? "running" : "stopped";
+                                        fg: App.chat-ready ? Theme.success : Theme.danger;
+                                        bg: App.chat-ready ? Theme.success-soft : Theme.danger-soft;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: App.chat-profile-subtitle + " · model: " + App.chat-model-label;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-small;
+                                font-family: Theme.font-mono;
+                                overflow: elide;
+                            }
+                        }
+
+                        AppButton {
+                            label: "New chat";
+                            icon: @image-url("icons/plus.svg");
+                            active: App.chat-messages.length > 0 || App.chat-streaming;
+                            accessible-name: "New chat";
+                            clicked => { Actions.chat-new(); }
+                        }
+                        AppButton {
+                            label: "Close";
+                            icon: @image-url("icons/close.svg");
+                            ghost: true;
+                            accessible-name: "Close chat";
+                            clicked => { Actions.chat-close(); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+
+                // Messages
+                chat-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(messages.preferred-height, self.height);
+
+                    messages := VerticalLayout {
+                        width: 100%;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 18px;
+                        padding-bottom: 18px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        if App.chat-messages.length == 0 && !App.chat-streaming: VerticalLayout {
+                            padding-top: 72px;
+                            padding-left: 32px;
+                            padding-right: 32px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Start a conversation";
+                                color: Theme.text;
+                                font-size: Theme.font-title;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "Import a system prompt on the left (optional), adjust the sampling parameters, then type a message below. Responses stream live with their decode speed. The conversation is ephemeral: it lives in memory only and is cleared when this window closes.";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-body;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        for m in App.chat-messages: ChatBubbleView { bubble: m; }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+
+                // Composer
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 12px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+
+                    if App.chat-error != "": Notice {
+                        text: App.chat-error;
+                        level: "error";
+                    }
+                    if App.chat-unavailable-note != "": Notice {
+                        text: App.chat-unavailable-note;
+                        level: "warning";
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        TextArea {
+                            horizontal-stretch: 1;
+                            height: 82px;
+                            text <=> App.chat-input;
+                            active: App.chat-ready;
+                            submit-on-modifier-enter: App.chat-can-send;
+                            submit-requested => { Actions.chat-send(); }
+                            placeholder: App.chat-ready
+                                ? "Type a message for the model…  (⌘/Ctrl+Enter to send)"
+                                : "Chat is disabled — the profile is not running.";
+                            accessible-name: "Chat message";
+                            edited(t) => { Actions.chat-input-edited(t); }
+                        }
+
+                        VerticalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            if App.chat-streaming: AppButton {
+                                label: "Stop";
+                                icon: @image-url("icons/close.svg");
+                                danger: true;
+                                active: true;
+                                accessible-name: "Stop generation";
+                                clicked => { Actions.chat-stop(); }
+                            }
+                            if !App.chat-streaming: AppButton {
+                                label: "Send";
+                                icon: @image-url("icons/up.svg");
+                                primary: true;
+                                active: App.chat-can-send;
+                                accessible-name: "Send";
+                                clicked => { Actions.chat-send(); }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: App.chat-status;
+                        color: Theme.text-faint;
+                        font-size: Theme.font-tiny;
+                    }
+                }
+            }
+        }
+    }
+}

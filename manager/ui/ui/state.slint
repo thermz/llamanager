@@ -1,0 +1,376 @@
+// Data structs shared between the Rust controller and the Slint views.
+
+export struct ProfileRow {
+    id: string,
+    name: string,
+    subtitle: string,
+    /// Process state: "stopped" | "starting" | "running" | "stopping" | "error".
+    status: string,
+    /// Runtime line for active/error profiles: "PID 123 · up 00:01:23" or the error summary.
+    runtime: string,
+    warning: bool,
+    warning-text: string,
+    /// True for a temporary profile generated from an unmatched running process (D3).
+    temporary: bool,
+    /// True when this row takes part in an IP/port conflict (D3).
+    conflict: bool,
+    /// Conflict explanation (empty when there is no conflict).
+    conflict-text: string,
+}
+
+export struct TempFieldRow {
+    label: string,
+    value: string,
+}
+
+export struct IssueRow {
+    text: string,
+}
+
+export struct BackendRow {
+    id: string,
+    name: string,
+    adapter: string,
+    directory: string,
+    ok: bool,
+    status: string,
+}
+
+export struct ModelDirRow {
+    path: string,
+    exists: bool,
+}
+
+export struct OptionRow {
+    key: string,
+    label: string,
+    cli: string,
+    group: string,
+    show-group: bool,
+    kind: string,
+    help: string,
+    value-text: string,
+    bool-value: bool,
+    enum-values: [string],
+    enum-index: int,
+    placeholder: string,
+    is-set: bool,
+    default-text: string,
+    error: string,
+}
+
+export struct ExtraArgRow {
+    index: int,
+    value: string,
+    error: string,
+}
+
+/// One system prompt of the library (Settings list and Chat import list, D4).
+export struct PromptRow {
+    id: string,
+    name: string,
+    /// Comma-separated tags for display.
+    tags: string,
+    /// Short single-line preview of the prompt text.
+    preview: string,
+    text: string,
+    /// True when this prompt is the one imported into the chat (chat sidebar only).
+    active: bool,
+}
+
+/// One bubble of the ephemeral chat conversation (D4).
+export struct ChatBubble {
+    /// "user" | "assistant"
+    role: string,
+    /// Answer text only: model thinking is never merged into this.
+    text: string,
+    /// Decode speed / TTFT / token line shown under assistant bubbles.
+    meta: string,
+    /// "streaming" | "server" | "estimated" | "stopped" | "none"
+    meta-kind: string,
+    /// Model thinking/reasoning text (empty for user bubbles and models without thinking).
+    thinking: string,
+    /// Header label of the collapsible thinking section, e.g. "Thinking · 42 chars".
+    thinking-label: string,
+    /// True while the assistant message is still streaming (thinking starts expanded).
+    thinking-streaming: bool,
+}
+
+// UI state pushed by the Rust controller (single source of truth lives in Rust).
+export global App {
+    // View routing: true = first-launch / invalid-workspace chooser, false = main window.
+    in-out property <bool> show-chooser: true;
+
+    // Workspace chooser
+    in-out property <string> chooser-title: "Welcome to llamanager";
+    in-out property <string> chooser-subtitle: "Choose a workspace folder. It holds your Local Backends, profiles and settings.";
+    in-out property <string> chooser-path: "";
+    in-out property <string> chooser-error: "";
+    in-out property <string> chooser-reason: "";
+
+    // Top bar
+    in-out property <string> workspace-path: "";
+    in-out property <bool> watcher-enabled: true;
+    in-out property <bool> watcher-active: false;
+    in-out property <string> watcher-state: "off"; // "on" | "off" | "error"
+    in-out property <string> watcher-note: "Watcher off";
+
+    // Sidebar
+    in-out property <[ProfileRow]> profiles;
+    in-out property <string> selected-id: "";
+    in-out property <[IssueRow]> issues;
+
+    // Profile editor
+    in-out property <bool> editor-open: false;
+    in-out property <bool> draft-is-new: false;
+    in-out property <bool> draft-dirty: false;
+    in-out property <string> draft-id: "";
+    in-out property <string> draft-name: "";
+    in-out property <[string]> backend-labels;
+    in-out property <int> backend-index: -1;
+    in-out property <bool> has-backends: false;
+    in-out property <string> draft-model: "";
+    in-out property <[string]> model-quick-labels;
+    in-out property <int> model-quick-index: -1;
+    in-out property <string> model-quick-hint: "";
+    in-out property <bool> model-quick-enabled: false;
+    in-out property <string> draft-host: "";
+    in-out property <string> draft-port: "";
+    in-out property <string> error-name: "";
+    in-out property <string> error-backend: "";
+    in-out property <string> error-model: "";
+    in-out property <string> model-note: "";
+    in-out property <string> model-note-level: "none";
+    in-out property <string> error-host: "";
+    in-out property <string> error-port: "";
+    in-out property <string> error-save: "";
+    in-out property <string> backend-note: "";
+    in-out property <[OptionRow]> options;
+    in-out property <string> options-error: "";
+    in-out property <[ExtraArgRow]> extra-args;
+    in-out property <string> error-extra-args: "";
+    in-out property <string> command-preview: "";
+    in-out property <string> command-preview-error: "";
+    in-out property <bool> preview-copy-enabled: false;
+
+    // Process runtime of the selected profile (D2)
+    in-out property <string> runtime-state: "stopped";
+    in-out property <string> runtime-pid: "";
+    in-out property <string> runtime-uptime: "";
+    in-out property <string> runtime-address: "";
+    in-out property <string> runtime-error: "";
+    in-out property <string> runtime-note: "";
+    in-out property <bool> can-start: false;
+    in-out property <bool> can-stop: false;
+    in-out property <bool> can-restart: false;
+    /// True when the selected profile is running and its adapter supports chat (D4).
+    in-out property <bool> can-chat: false;
+
+    // Temporary profile detail (D3): read-only view of an unmatched running process
+    in-out property <bool> temp-open: false;
+    in-out property <string> temp-id: "";
+    in-out property <string> temp-name: "";
+    in-out property <string> temp-subtitle: "";
+    in-out property <string> temp-state: "running";
+    in-out property <string> temp-pid: "";
+    in-out property <string> temp-uptime: "";
+    in-out property <string> temp-address: "";
+    in-out property <string> temp-command: "";
+    in-out property <string> temp-parse-error: "";
+    in-out property <string> temp-note: "";
+    in-out property <string> temp-conflict: "";
+    in-out property <[TempFieldRow]> temp-fields;
+    in-out property <bool> can-temp-stop: false;
+    in-out property <bool> can-temp-register: false;
+    in-out property <bool> can-temp-chat: false;
+
+    // Occupied port dialog (Start blocked)
+    in-out property <bool> port-conflict-open: false;
+    in-out property <string> port-conflict-address: "";
+    in-out property <string> port-conflict-occupier: "";
+    in-out property <string> port-conflict-message: "";
+    in-out property <string> port-conflict-label: "Use Free Port & Start";
+
+    // Settings
+    in-out property <bool> settings-open: false;
+    in-out property <string> settings-error: "";
+    in-out property <[BackendRow]> backends;
+    in-out property <[ModelDirRow]> model-dirs;
+    in-out property <bool> settings-watcher-enabled: true;
+    in-out property <bool> settings-watcher-active: false;
+    in-out property <string> settings-watcher-note: "";
+
+    // Local Backend editor dialog
+    in-out property <bool> backend-editor-open: false;
+    in-out property <bool> backend-editor-is-new: true;
+    in-out property <string> backend-name: "";
+    in-out property <string> backend-id-hint: "";
+    in-out property <[string]> adapter-labels;
+    in-out property <int> adapter-index: 0;
+    in-out property <string> backend-dir: "";
+    in-out property <string> backend-check: "";
+    in-out property <bool> backend-check-ok: false;
+    in-out property <string> backend-editor-error: "";
+
+    // System prompt library in Settings (D4)
+    in-out property <[PromptRow]> prompt-rows;
+    in-out property <string> prompt-search: "";
+    in-out property <string> prompt-tag-filter: ""; // "" = all tags
+    in-out property <[string]> prompt-tags;
+    in-out property <bool> prompt-editor-open: false;
+    in-out property <bool> prompt-editor-is-new: true;
+    in-out property <string> prompt-editor-id-hint: "";
+    in-out property <string> prompt-name: "";
+    in-out property <string> prompt-tags-text: "";
+    in-out property <string> prompt-text: "";
+    in-out property <string> prompt-editor-error: "";
+
+    // Chat window (D4)
+    in-out property <string> chat-title: "llamanager — Chat";
+    in-out property <string> chat-profile-name: "";
+    in-out property <string> chat-profile-subtitle: "";
+    in-out property <string> chat-model-label: "";
+    in-out property <bool> chat-ready: false;
+    in-out property <string> chat-unavailable-note: "";
+    in-out property <length> chat-sidebar-width: 360px;
+    in-out property <[PromptRow]> chat-prompt-rows;
+    in-out property <string> chat-prompt-search: "";
+    in-out property <string> chat-tag-filter: ""; // "" = all tags
+    in-out property <[string]> chat-tags;
+    in-out property <string> chat-system-prompt: "";
+    in-out property <string> chat-imported-name: "";
+    in-out property <string> chat-param-temperature: "";
+    in-out property <string> chat-param-top-p: "";
+    in-out property <string> chat-param-top-k: "";
+    in-out property <string> chat-param-min-p: "";
+    in-out property <string> chat-param-repeat-penalty: "";
+    in-out property <string> chat-param-max-tokens: "";
+    in-out property <string> chat-params-error: "";
+    in-out property <string> chat-params-defaults-note: "";
+    in-out property <[ChatBubble]> chat-messages;
+    in-out property <string> chat-input: "";
+    in-out property <bool> chat-streaming: false;
+    in-out property <bool> chat-can-send: false;
+    in-out property <string> chat-error: "";
+    in-out property <string> chat-status: "";
+
+    // Confirmation dialog
+    in-out property <bool> confirm-open: false;
+    in-out property <string> confirm-title: "";
+    in-out property <string> confirm-message: "";
+    in-out property <string> confirm-label: "Confirm";
+    in-out property <bool> confirm-danger: false;
+
+    // Transient toast
+    in-out property <string> toast-text: "";
+    in-out property <bool> toast-visible: false;
+    in-out property <bool> toast-error: false;
+}
+
+// Events raised by the UI; handled by the Rust controller.
+export global Actions {
+    // Invoked from Rust (filesystem watcher thread) to trigger a silent reload.
+    callback external-refresh();
+    // Invoked from Rust (periodic timer) to refresh runtime state, uptime and profile rows.
+    callback runtime-tick();
+
+    // Workspace chooser
+    callback quit-app();
+    callback browse-workspace();
+    callback chooser-path-edited(string);
+    callback chooser-path-accepted();
+    callback confirm-workspace();
+
+    // Top bar
+    callback refresh-requested();
+    callback open-settings();
+    callback close-settings();
+    callback dismiss-issues();
+
+    // Sidebar
+    callback profile-selected(string);
+    callback new-profile-requested();
+
+    // Profile editor fields
+    callback name-edited(string);
+    callback backend-selected(int);
+    callback model-edited(string);
+    callback browse-model();
+    callback model-quick-selected(int);
+    callback host-edited(string);
+    callback port-edited(string);
+    callback option-text-edited(int, string);
+    callback option-bool-toggled(int, bool);
+    callback option-enum-selected(int, int);
+    callback option-reset(int);
+    callback extra-arg-edited(int, string);
+    callback extra-arg-added();
+    callback extra-arg-removed(int);
+    callback extra-arg-moved(int, int);
+    callback save-profile();
+    callback duplicate-profile();
+    callback delete-profile();
+    callback revert-profile();
+    callback copy-command();
+
+    // Process execution (D2)
+    callback start-profile();
+    callback stop-profile();
+    callback restart-profile();
+    callback port-conflict-confirmed();
+    callback port-conflict-cancelled();
+
+    // Temporary profiles (D3)
+    callback stop-temp-profile();
+    callback register-temp-profile();
+
+    // Settings
+    callback change-workspace();
+    callback open-add-backend();
+    callback edit-backend(string);
+    callback delete-backend(string);
+    callback add-model-dir();
+    callback remove-model-dir(int);
+    callback toggle-watcher(bool);
+
+    // Local Backend editor dialog
+    callback backend-name-edited(string);
+    callback adapter-selected(int);
+    callback backend-dir-edited(string);
+    callback browse-backend-dir();
+    callback save-backend();
+    callback cancel-backend-editor();
+
+    // System prompt library (D4)
+    callback prompt-search-edited(string);
+    callback prompt-tag-filter-selected(string);
+    callback open-add-prompt();
+    callback edit-prompt(string);
+    callback delete-prompt(string);
+    callback prompt-name-edited(string);
+    callback prompt-tags-edited(string);
+    callback prompt-text-edited(string);
+    callback save-prompt();
+    callback cancel-prompt-editor();
+
+    // Chat (D4)
+    callback open-chat();
+    callback open-temp-chat();
+    callback chat-close();
+    callback chat-new();
+    callback chat-send();
+    callback chat-stop();
+    callback chat-input-edited(string);
+    callback chat-system-prompt-edited(string);
+    callback chat-prompt-search-edited(string);
+    callback chat-tag-filter-selected(string);
+    callback chat-import-prompt(string);
+    callback chat-param-edited(string, string);
+    callback chat-reset-defaults();
+    callback chat-sidebar-resized(length);
+    callback chat-tick();
+
+    // Confirmation dialog
+    callback confirm-accepted();
+    callback confirm-cancelled();
+}

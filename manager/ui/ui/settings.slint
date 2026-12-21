@@ -1,0 +1,647 @@
+// Settings dialog (workspace, Local Backends CRUD, model directories, watcher toggle,
+// system prompt library CRUD), the Local Backend editor dialog and the System Prompt editor.
+import { Theme } from "theme.slint";
+import { App, Actions, BackendRow, ModelDirRow, PromptRow } from "state.slint";
+import { AppButton, Card, Icon, IconButton, Notice, Pill, TextArea, TextField, ToggleSwitch } from "widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+
+component FieldLabel inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-small;
+    font-weight: 600;
+}
+
+component FieldHint inherits Text {
+    color: Theme.text-faint;
+    font-size: Theme.font-small;
+    wrap: word-wrap;
+}
+
+component SectionTitle inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-heading;
+    font-weight: 700;
+}
+
+component BackendRowView {
+    in property <BackendRow> backend;
+
+    Rectangle {
+        height: row-layout.preferred-height + 20px;
+        border-radius: Theme.radius-sm;
+        background: Theme.bg-panel-alt;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        row-layout := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 10px;
+
+            VerticalLayout {
+                width: 10px;
+                padding-top: 5px;
+                alignment: start;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.backend.ok ? Theme.success : Theme.danger;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.backend.name;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.backend.adapter;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.backend.directory;
+                    color: Theme.text-faint;
+                    font-size: Theme.font-tiny;
+                    font-family: Theme.font-mono;
+                    overflow: elide;
+                }
+                if !root.backend.ok: Text {
+                    text: "⚠ " + root.backend.status;
+                    color: Theme.danger;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+            }
+
+            AppButton {
+                label: "Edit";
+                small: true;
+                ghost: true;
+                clicked => { Actions.edit-backend(root.backend.id); }
+            }
+            IconButton {
+                icon: @image-url("icons/trash.svg");
+                accessible-name: "Delete Local Backend";
+                clicked => { Actions.delete-backend(root.backend.id); }
+            }
+        }
+    }
+}
+
+component ModelDirRowView {
+    in property <ModelDirRow> dir;
+    in property <int> index;
+
+    HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+
+        Text {
+            text: root.dir.path;
+            color: root.dir.exists ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-small;
+            font-family: Theme.font-mono;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if !root.dir.exists: Pill {
+            label: "NOT FOUND";
+            fg: Theme.warning;
+            bg: Theme.warning-soft;
+            y: (parent.height - self.height) / 2;
+        }
+        IconButton {
+            icon: @image-url("icons/trash.svg");
+            accessible-name: "Remove model directory";
+            clicked => { Actions.remove-model-dir(root.index); }
+        }
+    }
+}
+
+component PromptRowView {
+    in property <PromptRow> prompt;
+
+    Rectangle {
+        height: row-layout.preferred-height + 18px;
+        border-radius: Theme.radius-sm;
+        background: Theme.bg-panel-alt;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        row-layout := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.prompt.name;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    if root.prompt.tags != "": Text {
+                        text: root.prompt.tags;
+                        color: Theme.accent;
+                        font-size: Theme.font-tiny;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                Text {
+                    text: root.prompt.preview;
+                    color: Theme.text-faint;
+                    font-size: Theme.font-small;
+                    overflow: elide;
+                }
+            }
+
+            AppButton {
+                label: "Edit";
+                small: true;
+                ghost: true;
+                accessible-name: "Edit prompt " + root.prompt.name;
+                clicked => { Actions.edit-prompt(root.prompt.id); }
+            }
+            IconButton {
+                icon: @image-url("icons/trash.svg");
+                accessible-name: "Delete prompt " + root.prompt.name;
+                clicked => { Actions.delete-prompt(root.prompt.id); }
+            }
+        }
+    }
+}
+
+export component SettingsPanel inherits Rectangle {
+    background: Theme.overlay;
+
+    backdrop := TouchArea {
+        clicked => { Actions.close-settings(); }
+    }
+
+    panel := Rectangle {
+        width: min(800px, root.width - 64px);
+        height: min(720px, root.height - 56px);
+        background: Theme.bg;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 44px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #000000b0;
+
+        // Swallows clicks on the panel so they do not reach the backdrop.
+        TouchArea { }
+
+        VerticalLayout {
+            // Header
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 18px;
+                padding-top: 18px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                Icon {
+                    source: @image-url("icons/settings.svg");
+                    width: 20px;
+                    height: 20px;
+                    colorize: Theme.text;
+                }
+                Text {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                AppButton {
+                    label: "Close";
+                    icon: @image-url("icons/close.svg");
+                    ghost: true;
+                    clicked => { Actions.close-settings(); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            settings-scroll := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: content.preferred-height;
+
+                content := VerticalLayout {
+                    width: 100%;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 18px;
+                    padding-bottom: 26px;
+                    spacing: 16px;
+
+                    if App.settings-error != "": Notice { text: App.settings-error; level: "error"; }
+
+                    // ------------------------------ Workspace ------------------------------
+                    Card {
+                        gap: 10px;
+                        SectionTitle { text: "Workspace"; }
+                        Text {
+                            text: App.workspace-path;
+                            color: Theme.text;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                        FieldHint { text: "The workspace holds backends/, profiles/, system-prompts/ and settings.json. Changing it reloads all Local Backends, profiles, settings and the model list after confirmation; unsaved edits are lost."; }
+                        HorizontalLayout {
+                            alignment: start;
+                            AppButton {
+                                label: "Change Workspace…";
+                                icon: @image-url("icons/folder.svg");
+                                small: true;
+                                clicked => { Actions.change-workspace(); }
+                            }
+                        }
+                    }
+
+                    // ------------------------------ Local Backends ------------------------------
+                    Card {
+                        gap: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SectionTitle { text: "Local Backends"; horizontal-stretch: 1; vertical-alignment: center; }
+                            AppButton {
+                                label: "Add Local Backend";
+                                icon: @image-url("icons/plus.svg");
+                                small: true;
+                                primary: true;
+                                clicked => { Actions.open-add-backend(); }
+                            }
+                        }
+                        FieldHint { text: "A Local Backend is a folder containing an engine executable. For llama.cpp (v1.1.1-dev) the folder must contain llama-server. The executable is validated when you save."; }
+                        if App.backends.length == 0: Text {
+                            text: "No Local Backends yet. Add one to be able to link profiles to an engine.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                        for b in App.backends: BackendRowView { backend: b; }
+                    }
+
+                    // ------------------------------ Model directories ------------------------------
+                    Card {
+                        gap: 10px;
+                        SectionTitle { text: "Model directories"; }
+                        FieldHint { text: "Folders scanned (recursively) for .gguf files to populate the quick list in the profile editor. Missing folders are skipped."; }
+                        if App.model-dirs.length == 0: Text {
+                            text: "No model directories configured. Add a folder to get a quick list of available .gguf models.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                        for d[idx] in App.model-dirs: ModelDirRowView {
+                            dir: d;
+                            index: idx;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            AppButton {
+                                label: "Add Folder…";
+                                icon: @image-url("icons/folder.svg");
+                                small: true;
+                                ghost: true;
+                                clicked => { Actions.add-model-dir(); }
+                            }
+                        }
+                    }
+
+                    // ------------------------------ Filesystem watcher ------------------------------
+                    Card {
+                        gap: 8px;
+                        HorizontalLayout {
+                            spacing: 16px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                SectionTitle { text: "Filesystem watcher"; }
+                                FieldHint { text: "Automatically reloads backends/, profiles/ and settings.json when files change (debounced 400 ms, native OS events, negligible memory). Disable it to rely on the manual Refresh button only."; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                ToggleSwitch {
+                                    checked: App.settings-watcher-enabled;
+                                    accessible-name: "Enable filesystem watcher";
+                                    toggled(v) => { Actions.toggle-watcher(v); }
+                                }
+                            }
+                        }
+                        Text {
+                            text: App.settings-watcher-note;
+                            color: App.settings-watcher-active ? Theme.success : (App.settings-watcher-enabled ? Theme.warning : Theme.text-faint);
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    // ------------------------------ System prompts (D4) ------------------------------
+                    Card {
+                        gap: 10px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SectionTitle { text: "System prompts"; horizontal-stretch: 1; vertical-alignment: center; }
+                            AppButton {
+                                label: "Add System Prompt";
+                                icon: @image-url("icons/plus.svg");
+                                small: true;
+                                primary: true;
+                                clicked => { Actions.open-add-prompt(); }
+                            }
+                        }
+                        FieldHint { text: "Reusable system prompts saved as system-prompts/<id>.json with a name, free-form tags and text. The library is independent from profiles: in the Chat window you import a prompt by copying its text (edits in chat never change the library). Files written by hand or by an agent are picked up by Refresh or the watcher."; }
+                        TextField {
+                            text <=> App.prompt-search;
+                            placeholder: "Search system prompts…";
+                            accessible-name: "Search system prompts";
+                            font-size: Theme.font-small;
+                            edited(t) => { Actions.prompt-search-edited(t); }
+                        }
+                        ScrollView {
+                            height: 34px;
+                            content-width: prompt-tag-row.preferred-width;
+                            content-height: self.height;
+                            horizontal-stretch: 1;
+                            prompt-tag-row := HorizontalLayout {
+                                spacing: 6px;
+                                height: 28px;
+                                AppButton {
+                                    label: "All tags";
+                                    small: true;
+                                    primary: App.prompt-tag-filter == "";
+                                    ghost: App.prompt-tag-filter != "";
+                                    accessible-name: "Settings filter tag all";
+                                    clicked => { Actions.prompt-tag-filter-selected(""); }
+                                }
+                                for t in App.prompt-tags: AppButton {
+                                    label: t;
+                                    small: true;
+                                    primary: App.prompt-tag-filter == t;
+                                    ghost: App.prompt-tag-filter != t;
+                                    accessible-name: "Settings filter tag " + t;
+                                    clicked => { Actions.prompt-tag-filter-selected(t); }
+                                }
+                            }
+                        }
+                        if App.prompt-rows.length == 0: Text {
+                            text: "No system prompts match. Add one with Add System Prompt, or drop a JSON file into system-prompts/.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                        for p in App.prompt-rows: PromptRowView { prompt: p; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Modal editor for a System Prompt (name, tags, text) with validation (D4).
+export component PromptEditorDialog inherits Rectangle {
+    background: Theme.overlay;
+
+    backdrop := TouchArea {
+        clicked => { Actions.cancel-prompt-editor(); }
+    }
+
+    panel := Rectangle {
+        width: min(640px, root.width - 48px);
+        height: layout.preferred-height;
+        background: Theme.bg-panel;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 44px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #000000b0;
+
+        // Swallows clicks on the panel so they do not reach the backdrop.
+        TouchArea { }
+
+        layout := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: App.prompt-editor-is-new ? "New System Prompt" : "Edit System Prompt";
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    accessible-name: "Close prompt editor";
+                    clicked => { Actions.cancel-prompt-editor(); }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Name"; }
+                TextField {
+                    text <=> App.prompt-name;
+                    placeholder: "e.g. Strict Code Reviewer";
+                    accessible-name: "Prompt name";
+                    edited(t) => { Actions.prompt-name-edited(t); }
+                }
+                if App.prompt-editor-id-hint != "": FieldHint { text: App.prompt-editor-id-hint; }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Tags"; }
+                TextField {
+                    text <=> App.prompt-tags-text;
+                    placeholder: "Comma-separated, e.g. coding, review, english";
+                    accessible-name: "Prompt tags";
+                    edited(t) => { Actions.prompt-tags-edited(t); }
+                }
+                FieldHint { text: "Free-form tags used by the search and tag filters in Settings and in the Chat import list."; }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Text"; }
+                TextArea {
+                    height: 190px;
+                    text <=> App.prompt-text;
+                    placeholder: "You are a strict senior code reviewer…";
+                    accessible-name: "Prompt text";
+                    edited(t) => { Actions.prompt-text-edited(t); }
+                }
+            }
+
+            if App.prompt-editor-error != "": Notice {
+                text: App.prompt-editor-error;
+                level: "error";
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                AppButton {
+                    label: "Cancel";
+                    clicked => { Actions.cancel-prompt-editor(); }
+                }
+                AppButton {
+                    label: "Save System Prompt";
+                    icon: @image-url("icons/check.svg");
+                    primary: true;
+                    clicked => { Actions.save-prompt(); }
+                }
+            }
+        }
+    }
+}
+
+export component BackendEditorDialog inherits Rectangle {
+    background: Theme.overlay;
+
+    backdrop := TouchArea {
+        clicked => { Actions.cancel-backend-editor(); }
+    }
+
+    panel := Rectangle {
+        width: min(600px, root.width - 48px);
+        height: layout.preferred-height;
+        background: Theme.bg-panel;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 44px;
+        drop-shadow-offset-y: 16px;
+        drop-shadow-color: #000000b0;
+
+        // Swallows clicks on the panel so they do not reach the backdrop.
+        TouchArea { }
+
+        layout := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: App.backend-editor-is-new ? "New Local Backend" : "Edit Local Backend";
+                    color: Theme.text;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: @image-url("icons/close.svg");
+                    accessible-name: "Close";
+                    clicked => { Actions.cancel-backend-editor(); }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Name"; }
+                TextField {
+                    text <=> App.backend-name;
+                    placeholder: "e.g. Local llama.cpp";
+                    accessible-name: "Backend name";
+                    edited(text) => { Actions.backend-name-edited(text); }
+                }
+                if App.backend-id-hint != "": FieldHint { text: App.backend-id-hint; }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Adapter"; }
+                ComboBox {
+                    model: App.adapter-labels;
+                    current-index <=> App.adapter-index;
+                    selected(value) => { Actions.adapter-selected(self.current-index); }
+                }
+                FieldHint { text: "Engine and version the backend is coupled to. The adapter builds and validates commands for this engine version."; }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                FieldLabel { text: "Directory"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField {
+                        text <=> App.backend-dir;
+                        placeholder: "/path/to/llama.cpp/bin";
+                        accessible-name: "Backend directory";
+                        monospace: true;
+                        horizontal-stretch: 1;
+                        edited(text) => { Actions.backend-dir-edited(text); }
+                        accepted => { Actions.save-backend(); }
+                    }
+                    AppButton {
+                        label: "Browse…";
+                        icon: @image-url("icons/folder.svg");
+                        clicked => { Actions.browse-backend-dir(); }
+                    }
+                }
+                FieldHint { text: "Folder containing the engine executable (for llama.cpp: llama-server on macOS/Linux, llama-server.exe on Windows)."; }
+            }
+
+            if App.backend-check != "": Notice {
+                text: App.backend-check;
+                level: App.backend-check-ok ? "success" : "error";
+            }
+
+            if App.backend-editor-error != "": Notice {
+                text: App.backend-editor-error;
+                level: "error";
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                AppButton {
+                    label: "Cancel";
+                    clicked => { Actions.cancel-backend-editor(); }
+                }
+                AppButton {
+                    label: App.backend-editor-is-new ? "Create Local Backend" : "Save Changes";
+                    icon: @image-url("icons/check.svg");
+                    primary: true;
+                    clicked => { Actions.save-backend(); }
+                }
+            }
+        }
+    }
+}

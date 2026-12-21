@@ -1,0 +1,24 @@
+[package]
+name = "llamanager-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "UI-independent core library for llamanager"
+
+[lib]
+name = "llamanager_core"
+path = "src/lib.rs"
+
+[dependencies]
+dirs = "7"
+notify = "9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+# Only used for process detachment and signals (setsid / kill) in the supervisor.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

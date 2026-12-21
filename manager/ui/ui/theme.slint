@@ -1,0 +1,58 @@
+// Dark, sober visual tokens shared by every component.
+export global Theme {
+    // Surfaces
+    out property <color> bg: #12151a;
+    out property <color> bg-sidebar: #161a20;
+    out property <color> bg-panel: #1b2028;
+    out property <color> bg-panel-alt: #20262f;
+    out property <color> bg-input: #101318;
+    out property <color> bg-elevated: #242b35;
+    out property <color> bg-hover: #2a323e;
+    out property <color> overlay: #000000b8;
+
+    // Lines
+    out property <color> border: #2a313c;
+    out property <color> border-strong: #3a4352;
+    out property <color> focus-ring: #5b9dff66;
+
+    // Text
+    out property <color> text: #e9edf3;
+    out property <color> text-muted: #9aa5b5;
+    out property <color> text-faint: #6d7889;
+    out property <color> text-on-accent: #07111f;
+
+    // Semantics
+    out property <color> accent: #5b9dff;
+    out property <color> accent-hover: #77aeff;
+    out property <color> accent-pressed: #4a86e0;
+    out property <color> accent-soft: #5b9dff24;
+    out property <color> accent-border: #5b9dff80;
+    out property <color> danger: #f07474;
+    out property <color> danger-soft: #f074741a;
+    out property <color> danger-border: #f0747466;
+    out property <color> warning: #e6b450;
+    out property <color> warning-soft: #e6b45016;
+    out property <color> warning-border: #e6b45059;
+    out property <color> success: #52c98c;
+    out property <color> success-soft: #52c98c1a;
+    out property <color> success-border: #52c98c59;
+    out property <color> neutral-pill-bg: #2a323e;
+    out property <color> selection: #31527f;
+    // IP/port conflict highlight: light yellow background + border and warning text (D3).
+    out property <color> conflict-bg: #f5d76e38;
+    out property <color> conflict-bg-selected: #f5d76e52;
+    out property <color> conflict-border: #f5d76ecc;
+    out property <color> conflict-text: #f7e08a;
+
+    // Type & shape
+    out property <string> font-mono: "Menlo";
+    out property <length> font-body: 13px;
+    out property <length> font-small: 12px;
+    out property <length> font-tiny: 11px;
+    out property <length> font-heading: 15px;
+    out property <length> font-title: 22px;
+    out property <length> font-hero: 26px;
+    out property <length> radius: 10px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-lg: 14px;
+}
