@@ -3,6 +3,7 @@ name = "fake-llama-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Tiny llama-server test fixture (/health, /v1/models, streaming /v1/chat/completions) used by headless llamanager tests"
 
 [dependencies]

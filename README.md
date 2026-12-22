@@ -132,4 +132,6 @@ the repository root as working directory, a `llama.cpp/bin/llama-server` binary 
 
 ## License
 
-No license file has been added yet; add one before publishing the repository publicly.
+Copyright 2026 Riccardo Muzzi.
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) for the full text.

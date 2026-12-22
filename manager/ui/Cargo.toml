@@ -3,6 +3,7 @@ name = "llamanager"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "llamanager desktop application"
 default-run = "llamanager"
 
