@@ -15,9 +15,11 @@ a compiled-in adapter, designed to be extended with further runtimes later.
 ```
 .
 ├── manager/          # Rust workspace: core library, Slint UI, tests, fixtures, docs
-├── scripts/          # Optional helper scripts (download, serve/stop, TTS)
+├── scripts/          # Optional helper scripts (download, serve/stop)
 ├── .gitignore        # Excludes local models, instance configs, binaries and build outputs
 └── README.md
+
+Local-only helpers or overrides can be placed in `customizations/`, which is gitignored.
 ```
 
 Local assets are intentionally **not** tracked by git:
@@ -127,8 +129,6 @@ the repository root as working directory, a `llama.cpp/bin/llama-server` binary 
   `.download-ok` marker.
 - `serve.sh <model-name>` / `stop.sh <model-name|all>` — start/stop `llama-server` using
   `models/<model-name>/model.conf` and `run/<name>.pid`.
-- `speak.sh "text" [output.wav]` — Italian TTS helper: uses a local ZONOS3 server on
-  `127.0.0.1:1919` when available, otherwise falls back to macOS `say -v Alice`.
 
 ## License
 

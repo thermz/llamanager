@@ -24,3 +24,6 @@ target/
 Thumbs.db
 *.swp
 *~
+
+# Local-only customizations (ignored by git)
+/customizations/
