@@ -439,7 +439,7 @@ export component ChatWindow inherits Window {
                                     edited(t) => { Actions.chat-param-edited("top_p", t); }
                                 }
                             }
-                            HorizontalLayout {
+                            if App.chat-show-top-k: HorizontalLayout {
                                 spacing: 8px;
                                 ParamField {
                                     label: "Top-k";
@@ -447,7 +447,7 @@ export component ChatWindow inherits Window {
                                     accessible-name: "Parameter top_k";
                                     edited(t) => { Actions.chat-param-edited("top_k", t); }
                                 }
-                                ParamField {
+                                if App.chat-show-min-p: ParamField {
                                     label: "Min-p";
                                     value <=> App.chat-param-min-p;
                                     accessible-name: "Parameter min_p";
@@ -456,7 +456,7 @@ export component ChatWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 8px;
-                                ParamField {
+                                if App.chat-show-repeat-penalty: ParamField {
                                     label: "Repeat penalty";
                                     value <=> App.chat-param-repeat-penalty;
                                     accessible-name: "Parameter repeat_penalty";

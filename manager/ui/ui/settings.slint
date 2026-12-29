@@ -84,6 +84,12 @@ component BackendRowView {
                     font-size: Theme.font-small;
                     wrap: word-wrap;
                 }
+                if root.backend.warning: Text {
+                    text: "⚠ " + root.backend.warning-text;
+                    color: Theme.warning;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
             }
 
             AppButton {
@@ -301,7 +307,7 @@ export component SettingsPanel inherits Rectangle {
                                 clicked => { Actions.open-add-backend(); }
                             }
                         }
-                        FieldHint { text: "A Local Backend is a folder containing an engine executable. For llama.cpp (v1.1.1-dev) the folder must contain llama-server. The executable is validated when you save."; }
+                        FieldHint { text: "A Local Backend is a runtime environment: llama.cpp (v1.1.1-dev, executable llama-server) or Fermion (v0.3.45, executable fermion). The directory is optional; when empty the executable is resolved from PATH. The executable is validated when you save."; }
                         if App.backends.length == 0: Text {
                             text: "No Local Backends yet. Add one to be able to link profiles to an engine.";
                             color: Theme.text-faint;
@@ -592,17 +598,17 @@ export component BackendEditorDialog inherits Rectangle {
                     current-index <=> App.adapter-index;
                     selected(value) => { Actions.adapter-selected(self.current-index); }
                 }
-                FieldHint { text: "Engine and version the backend is coupled to. The adapter builds and validates commands for this engine version."; }
+                FieldHint { text: "Runtime backend (engine and guaranteed compatibility version). A version mismatch shows a non-blocking warning; the adapter builds and validates commands for this runtime."; }
             }
 
             VerticalLayout {
                 spacing: 6px;
-                FieldLabel { text: "Directory"; }
+                FieldLabel { text: "Directory (optional)"; }
                 HorizontalLayout {
                     spacing: 8px;
                     TextField {
                         text <=> App.backend-dir;
-                        placeholder: "/path/to/llama.cpp/bin";
+                        placeholder: "Optional: folder with llama-server / fermion (empty = PATH)";
                         accessible-name: "Backend directory";
                         monospace: true;
                         horizontal-stretch: 1;
@@ -615,7 +621,7 @@ export component BackendEditorDialog inherits Rectangle {
                         clicked => { Actions.browse-backend-dir(); }
                     }
                 }
-                FieldHint { text: "Folder containing the engine executable (for llama.cpp: llama-server on macOS/Linux, llama-server.exe on Windows)."; }
+                FieldHint { text: "Folder containing the engine executable (llama-server / llama-server.exe for llama.cpp; fermion / fermion.exe for Fermion). Leave empty to resolve it from PATH."; }
             }
 
             if App.backend-check != "": Notice {

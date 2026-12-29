@@ -26,6 +26,7 @@ pub mod bootstrap;
 pub mod chat;
 pub mod discovery;
 pub mod http;
+pub mod metrics;
 pub mod model;
 pub mod models_scan;
 pub mod port;
@@ -35,7 +36,9 @@ pub mod store;
 pub mod validation;
 pub mod watcher;
 
-pub use adapter::{Adapter, AdapterRegistry, LaunchSpec, Lifecycle, LlamaCppAdapter};
+pub use adapter::{
+    Adapter, AdapterRegistry, FermionAdapter, LaunchSpec, Lifecycle, LlamaCppAdapter,
+};
 pub use bootstrap::{default_workspace_proposal, load_bootstrap, save_bootstrap};
 pub use discovery::{
     discover_backend_processes, DiscoveryContext, DiscoveryEngine, DiscoveredProcess, PortConflicts,

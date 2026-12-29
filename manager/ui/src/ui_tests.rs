@@ -381,8 +381,9 @@ fn ui_full_configuration_flow() {
     assert!(h.app().get_backend_editor_is_new());
     {
         let labels = h.app().get_adapter_labels();
-        assert_eq!(labels.row_count(), 1);
+        assert_eq!(labels.row_count(), 2);
         assert_eq!(labels.row_data(0).unwrap(), "llama.cpp (v1.1.1-dev)");
+        assert_eq!(labels.row_data(1).unwrap(), "Fermion (v0.3.45)");
     }
 
     // Directory without llama-server -> live check fails and saving is refused.
@@ -455,12 +456,18 @@ fn ui_full_configuration_flow() {
     click(&ui, "Save Changes");
     assert!(!h.app().get_backend_editor_open());
     assert_eq!(h.app().get_backends().row_data(0).unwrap().name, "Lab llama.cpp");
-    // An empty directory is rejected with a clear error and leaves the saved backend untouched.
+    // An empty directory falls back to PATH; when llama-server is not on PATH the save is
+    // rejected with a clear error and leaves the saved backend untouched.
     click(&ui, "Edit");
     type_into(&ui, "Backend directory", "");
     click(&ui, "Save Changes");
     assert!(h.app().get_backend_editor_open());
-    assert!(h.app().get_backend_editor_error().contains("Directory is required"), "{}", h.app().get_backend_editor_error());
+    assert!(
+        h.app().get_backend_editor_error().contains("not found on PATH")
+            || h.app().get_backend_editor_error().contains("llama-server"),
+        "{}",
+        h.app().get_backend_editor_error()
+    );
     click(&ui, "Cancel");
     assert!(!h.app().get_backend_editor_open());
 
@@ -3441,3 +3448,101 @@ fn ui_chat_thinking_shortcut_and_selectable_text() {
     drop(env_tokens);
     drop(env_error);
 }
+
+#[test]
+fn ui_fermion_backend_model_selector_preset_and_version_warning() {
+    if !cfg!(unix) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let lab = tmp.path().join("lab");
+    let bin = lab.join("fermion/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("fermion");
+    // A fake Fermion launcher reporting a version that differs from the VCG.
+    fs::write(&exe, "#!/bin/sh\necho 'fermion 0.3.99'\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let models = tmp.path().join("fermion-models");
+    fs::create_dir_all(&models).unwrap();
+    fs::write(models.join("neutrino-2-mac.weights"), b"weights").unwrap();
+    let hf = tmp.path().join("hf-cache");
+    fs::create_dir_all(&hf).unwrap();
+    let _env_models = EnvGuard::set("FERMION_MODEL_DIR", &models);
+    let _env_hf = EnvGuard::set("HF_HUB_CACHE", &hf);
+    fs::create_dir_all(lab.join("backends")).unwrap();
+    fs::create_dir_all(lab.join("profiles")).unwrap();
+    fs::create_dir_all(lab.join("system-prompts")).unwrap();
+    fs::write(
+        lab.join("backends/fermion-0-3-45.json"),
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "fermion-0-3-45",
+            "name": "Fermion (v0.3.45)",
+            "adapter": "fermion",
+            "directory": bin.to_string_lossy()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let config_dir = tmp.path().join("config");
+    let h = Harness::start(&config_dir, Some(&lab));
+    let ui = Rc::clone(&h.ui);
+    click(&ui, "Use This Workspace");
+    assert!(!h.app().get_show_chooser());
+    {
+        let app = h.app();
+        let backends = app.get_backends();
+        assert_eq!(backends.row_count(), 1);
+        let row = backends.row_data(0).unwrap();
+        assert_eq!(row.adapter, "Fermion (v0.3.45)");
+        assert!(row.ok);
+        assert!(row.warning, "mismatched runtime version should show a non-blocking warning");
+        assert!(row.warning_text.contains("0.3.99") && row.warning_text.contains("v0.3.45"), "{}", row.warning_text);
+    }
+
+    // New profile: first backend is Fermion; model selector lists downloaded models only.
+    click(&ui, "New Profile");
+    {
+        let app = h.app();
+        assert_eq!(app.get_draft_model_kind(), "fermion");
+        assert!(app.get_draft_schema_label().contains("Fermion"));
+        assert!(app.get_runtime_compat_warning().contains("possible minor integration instability"), "{}", app.get_runtime_compat_warning());
+        let labels = app.get_model_quick_labels();
+        let labels: Vec<String> = (0..labels.row_count())
+            .map(|i| labels.row_data(i).unwrap().to_string())
+            .collect();
+        assert!(labels.iter().any(|l| l.contains("Neutrino-2")), "downloaded model missing: {labels:?}");
+        assert!(!labels.iter().any(|l| l.to_ascii_lowercase().contains("phonon")), "speech models must be excluded: {labels:?}");
+    }
+    type_into(&ui, "Name", "Neutrino-2 UI");
+    type_into(&ui, "Model path", "neutrino-2");
+    {
+        let app = h.app();
+        assert_eq!(app.get_error_model(), "");
+        // Preset: Neutrino-2 defaults to ctx = 131072.
+        let options = app.get_options();
+        let ctx = (0..options.row_count())
+            .filter_map(|i| options.row_data(i))
+            .find(|o| o.key == "ctx")
+            .expect("ctx option row");
+        assert_eq!(ctx.value_text, "131072");
+        assert!(ctx.is_set);
+        assert_eq!(ctx.preset_labels.row_count(), 3);
+        let preview = app.get_command_preview();
+        assert!(preview.contains("serve neutrino-2"), "{preview}");
+        assert!(preview.contains("--ctx 131072"), "{preview}");
+    }
+    click(&ui, "Save Profile");
+    let saved_path = lab.join("profiles/neutrino-2-ui.json");
+    assert!(saved_path.exists(), "saved profile file missing");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&saved_path).unwrap()).unwrap();
+    assert_eq!(saved["backend"], "fermion-0-3-45");
+    assert_eq!(saved["model"], "neutrino-2");
+    assert_eq!(saved["options"]["ctx"], 131072);
+}
+

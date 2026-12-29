@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use llamanager_core::adapter::fermion;
 use llamanager_core::adapter::{
-    format_float, AdapterRegistry, DefaultValue, OptionKind, OptionSchema, OptionValue,
+    format_float, AdapterRegistry, DefaultValue, ModelSourceKind, OptionKind, OptionSchema,
+    OptionValue,
 };
 use llamanager_core::discovery::TemporaryProfile;
 use llamanager_core::model::{resolve_path, Profile, SystemPrompt, DEFAULT_HOST, SCHEMA_VERSION};
@@ -513,15 +515,39 @@ pub fn validate_draft(
 
 /// Live note shown under the model field (warning/error), independent of save attempts.
 /// Returns `(text, level)` with level `"none" | "warning" | "error"`.
-pub fn model_note(draft: &ProfileDraft, workspace: &LoadedWorkspace) -> (String, &'static str) {
-    model_note_for(&draft.model, workspace)
+pub fn model_note(
+    draft: &ProfileDraft,
+    workspace: &LoadedWorkspace,
+    registry: &AdapterRegistry,
+) -> (String, &'static str) {
+    let backend = draft
+        .backend_id
+        .as_deref()
+        .and_then(|id| workspace.backend(id));
+    model_note_for_backend(
+        &draft.model,
+        backend,
+        workspace,
+        registry,
+        &draft.extra_args,
+    )
 }
 
-/// Same as [`model_note`] for a raw model path string.
-pub fn model_note_for(model: &str, workspace: &LoadedWorkspace) -> (String, &'static str) {
+/// Runtime-aware model note for the profile editor/list.
+pub fn model_note_for_backend(
+    model: &str,
+    backend: Option<&LocalBackend>,
+    workspace: &LoadedWorkspace,
+    registry: &AdapterRegistry,
+    extra_args: &[String],
+) -> (String, &'static str) {
     let model = model.trim();
     if model.is_empty() {
         return (String::new(), "none");
+    }
+    let adapter = backend.and_then(|b| registry.get(&b.adapter));
+    if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::FermionModel) {
+        return fermion_model_note(model, &workspace.root, extra_args);
     }
     let resolved = resolve_path(&workspace.root, model);
     match fs::metadata(&resolved) {
@@ -543,6 +569,74 @@ pub fn model_note_for(model: &str, workspace: &LoadedWorkspace) -> (String, &'st
                 (String::new(), "none")
             } else {
                 (format!("Model file must have the .gguf extension: {}", resolved.display()), "error")
+            }
+        }
+    }
+}
+
+/// Model note for a Fermion profile: catalog aliases must be downloaded locally; local model
+/// paths must exist and be a supported Fermion model source.
+pub fn fermion_model_note(
+    model: &str,
+    workspace_root: &Path,
+    extra_args: &[String],
+) -> (String, &'static str) {
+    if model.is_empty() {
+        return (String::new(), "none");
+    }
+    if let Some(alias) = fermion::canonical_model_alias(model) {
+        if fermion::is_model_downloaded(alias) {
+            return (String::new(), "none");
+        }
+        let display = fermion::model_display_name(alias).unwrap_or(alias);
+        return (
+            format!(
+                "Fermion model \"{display}\" ({alias}) is not downloaded locally — download it with Fermion outside the app or choose a local model path. The app does not download models."
+            ),
+            "error",
+        );
+    }
+    let resolved = resolve_path(workspace_root, model);
+    match fs::metadata(&resolved) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            format!(
+                "Model path does not exist — it is required when the profile is started (the app does not download models): {}",
+                resolved.display()
+            ),
+            "error",
+        ),
+        Err(e) => (format!("Cannot access model path {}: {e}", resolved.display()), "error"),
+        Ok(meta) if meta.is_dir() => (String::new(), "none"),
+        Ok(_) => {
+            let ext = resolved
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            match ext.as_str() {
+                "bin" | "weights" => (String::new(), "none"),
+                "gguf" => {
+                    if extra_args
+                        .iter()
+                        .any(|a| a == "--allow-legacy-gguf" || a.starts_with("--allow-legacy-gguf="))
+                    {
+                        (String::new(), "none")
+                    } else {
+                        (
+                            format!(
+                                "Legacy .gguf is not a general Fermion model source; add --allow-legacy-gguf to extra_args to opt in: {}",
+                                resolved.display()
+                            ),
+                            "error",
+                        )
+                    }
+                }
+                _ => (
+                    format!(
+                        "Unsupported Fermion model file (expected a local model directory, TRTC .bin container or .weights file): {}",
+                        resolved.display()
+                    ),
+                    "error",
+                ),
             }
         }
     }
@@ -603,25 +697,39 @@ impl BackendDraft {
     }
 }
 
-/// Resolves the executable for the backend draft directory.
-/// `Ok(None)` when the directory field is empty; `Err(message)` otherwise.
+/// Resolves the executable for the backend draft (directory when provided, otherwise PATH).
+/// Returns the resolved executable path, or an executable-resolution error message.
 pub fn check_executable(
     draft: &BackendDraft,
     workspace: &LoadedWorkspace,
     registry: &AdapterRegistry,
 ) -> Result<Option<String>, String> {
     let directory = draft.directory.trim();
-    if directory.is_empty() {
-        return Ok(None);
-    }
     let Some(adapter) = registry.get(&draft.adapter_id) else {
         return Err("Select an adapter.".to_string());
     };
-    let dir = resolve_path(&workspace.root, directory);
-    match adapter.resolve_executable(Path::new(&dir)) {
+    let dir = if directory.is_empty() {
+        None
+    } else {
+        Some(resolve_path(&workspace.root, directory))
+    };
+    match adapter.resolve_executable(dir.as_deref()) {
         Ok(exe) => Ok(Some(exe.to_string_lossy().into_owned())),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Runtime kind label for the profile editor model field.
+pub fn model_source_kind_for_schema(
+    backend_id: Option<&str>,
+    workspace: &LoadedWorkspace,
+    registry: &AdapterRegistry,
+) -> ModelSourceKind {
+    backend_id
+        .and_then(|id| workspace.backend(id))
+        .and_then(|b| registry.get(&b.adapter))
+        .map(|a| a.model_source_kind())
+        .unwrap_or(ModelSourceKind::GgufFile)
 }
 
 /// Draft of a System Prompt being created or edited in the settings dialog (D4).
@@ -907,7 +1015,7 @@ mod tests {
         let issues = validate_draft(&draft, &ws, &registry);
         assert!(issues.iter().any(|i| i.field == "backend" && i.is_error()));
 
-        let (note, level) = model_note(&draft, &ws);
+        let (note, level) = model_note(&draft, &ws, &registry);
         assert_eq!(level, "none");
         assert!(note.is_empty());
     }
@@ -917,14 +1025,95 @@ mod tests {
         let (_dir, ws, registry) = setup();
         let mut draft = ProfileDraft::new(&ws, &registry);
         draft.model = "models/missing.gguf".into();
-        assert_eq!(model_note(&draft, &ws).1, "warning");
+        assert_eq!(model_note(&draft, &ws, &registry).1, "warning");
         draft.model = "models/m.gguf".into();
-        assert_eq!(model_note(&draft, &ws).1, "none");
+        assert_eq!(model_note(&draft, &ws, &registry).1, "none");
         fs::write(ws.root.join("models/not-gguf.txt"), "x").unwrap();
         draft.model = "models/not-gguf.txt".into();
-        assert_eq!(model_note(&draft, &ws).1, "error");
+        assert_eq!(model_note(&draft, &ws, &registry).1, "error");
         draft.model = "models".into();
-        assert_eq!(model_note(&draft, &ws).1, "error");
+        assert_eq!(model_note(&draft, &ws, &registry).1, "error");
+    }
+
+    #[test]
+    fn fermion_draft_schema_validation_and_model_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_path_buf();
+        let bin = ws.join("fermion/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("fermion");
+        fs::write(&exe, "#!/bin/sh\necho 'fermion 0.3.45'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir_all(ws.join("models")).unwrap();
+        fs::write(ws.join("models/n2.weights"), b"weights").unwrap();
+        let registry = AdapterRegistry::with_builtin();
+        let loaded = open_workspace(&ws, &registry).unwrap();
+        let backend = LocalBackend::new("fermion-1", "Fermion (v0.3.45)", "fermion", "fermion/bin");
+        llamanager_core::store::save_backend(&loaded, &registry, &backend).unwrap();
+        let ws_loaded = open_workspace(&ws, &registry).unwrap();
+        let health = ws_loaded.health("fermion-1").unwrap();
+        assert!(health.is_ok(), "{:?}", health.error);
+        assert!(health.version_warning.is_none(), "fake version matches VCG");
+
+        let mut profile = Profile::new(
+            "n2",
+            "Neutrino-2",
+            "fermion-1",
+            "models/n2.weights",
+            "127.0.0.1",
+            8080,
+        );
+        profile.options.insert("ctx".into(), serde_json::json!(131072));
+        let draft = ProfileDraft::from_profile(&profile, &ws_loaded, &registry);
+        let schema = schema_for_backend(Some("fermion-1"), &ws_loaded, &registry).unwrap();
+        assert_eq!(schema.iter().map(|s| s.key).collect::<Vec<_>>(), vec![
+            "ctx", "kv", "effort", "served_model_name", "temperature", "top_p", "max_new", "no_spec"
+        ]);
+        assert!(!has_errors(&validate_draft(&draft, &ws_loaded, &registry)));
+        assert_eq!(model_note(&draft, &ws_loaded, &registry).1, "none");
+
+        // Missing local path is a blocking error and the live note is an error.
+        let mut missing = draft.clone();
+        missing.model = "models/missing.weights".into();
+        assert_eq!(model_note(&missing, &ws_loaded, &registry).1, "error");
+        assert!(validate_draft(&missing, &ws_loaded, &registry)
+            .iter()
+            .any(|i| i.field == "model" && i.is_error()));
+
+        // Legacy .gguf requires explicit opt-in via extra_args.
+        fs::write(ws.join("models/legacy.gguf"), b"gguf").unwrap();
+        let mut gguf = draft.clone();
+        gguf.model = "models/legacy.gguf".into();
+        assert_eq!(model_note(&gguf, &ws_loaded, &registry).1, "error");
+        gguf.extra_args = vec!["--allow-legacy-gguf".into()];
+        assert_eq!(model_note(&gguf, &ws_loaded, &registry).1, "none");
+        assert!(!has_errors(&validate_draft(&gguf, &ws_loaded, &registry)));
+
+        // Unknown option key for the Fermion schema is rejected by adapter validation.
+        let mut options = draft.options_map(schema);
+        options.insert("alias".into(), serde_json::json!("x"));
+        let profile = Profile {
+            schema_version: SCHEMA_VERSION,
+            id: "n2".into(),
+            name: "N2".into(),
+            backend: "fermion-1".into(),
+            model: "models/n2.weights".into(),
+            host: "127.0.0.1".into(),
+            port: 8080,
+            options,
+            extra_args: Vec::new(),
+        };
+        let backend = ws_loaded.backend("fermion-1").unwrap();
+        let issues = llamanager_core::adapter::FermionAdapter.validate_profile(
+            &profile,
+            backend,
+            &ws_loaded.root,
+        );
+        assert!(issues.iter().any(|i| i.field == "options.alias" && i.is_error()), "{issues:?}");
     }
 
     #[test]
@@ -966,7 +1155,7 @@ mod tests {
         let issues = draft.validate(&ws, &registry);
         let fields: Vec<&str> = issues.iter().map(|i| i.field.as_str()).collect();
         assert!(fields.contains(&"name") && fields.contains(&"directory"), "{fields:?}");
-        assert_eq!(check_executable(&draft, &ws, &registry).unwrap(), None);
+        assert!(check_executable(&draft, &ws, &registry).is_err());
 
         // Unknown adapter is reported.
         draft.name = "X".into();

@@ -3,16 +3,17 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use slint::{
     CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
 };
 
-use llamanager_core::adapter::{Adapter, AdapterRegistry, OptionSchema};
+use llamanager_core::adapter::fermion::{discover_downloaded_models, DownloadedFermionModel};
+use llamanager_core::adapter::{Adapter, AdapterRegistry, ModelSourceKind, OptionSchema};
 use llamanager_core::bootstrap::{self, default_workspace_proposal};
 use llamanager_core::chat::{
     self, ChatEvent, ChatParams, ChatRequest, ChatStream, Conversation, ResponseStats,
@@ -20,6 +21,7 @@ use llamanager_core::chat::{
 use llamanager_core::discovery::{
     DiscoveryContext, DiscoveryEngine, PortConflicts, TemporaryProfile,
 };
+use llamanager_core::metrics::{self, FermionStatus};
 use llamanager_core::model::resolve_path;
 use llamanager_core::models_scan::{scan_model_directories, ModelFile};
 use llamanager_core::port;
@@ -32,8 +34,8 @@ use llamanager_core::watcher::{WorkspaceWatcher, DEFAULT_DEBOUNCE};
 use llamanager_core::{Profile, WorkspaceSettings};
 
 use crate::draft::{
-    check_executable, model_note, schema_for_backend, BackendDraft, DraftMode, ProfileDraft,
-    PromptDraft,
+    check_executable, model_note, model_source_kind_for_schema, schema_for_backend, BackendDraft,
+    DraftMode, OptionDraft, ProfileDraft, PromptDraft,
 };
 use crate::view::{self, QUICK_MODEL_PLACEHOLDER};
 use crate::{
@@ -62,6 +64,8 @@ struct ChatTarget {
     alias: Option<String>,
     /// Initial parameter values (profile options when present, otherwise adapter defaults).
     defaults: ChatParams,
+    /// Chat parameters declared by the runtime backend (sidebar visibility + request body).
+    supported_params: Vec<&'static str>,
 }
 
 /// A Start blocked by an occupied port, waiting for the user's decision (SPEC §6.2).
@@ -107,6 +111,8 @@ pub struct Controller {
     watcher: Option<WorkspaceWatcher>,
     watcher_error: Option<String>,
     model_scan: Vec<ModelFile>,
+    /// Locally downloaded Fermion language models (no network, Phonon excluded).
+    fermion_models: Vec<DownloadedFermionModel>,
     draft: Option<ProfileDraft>,
     selected_id: Option<String>,
     issues_dismissed: bool,
@@ -130,6 +136,10 @@ pub struct Controller {
     discovery: DiscoveryEngine,
     /// Temporary profile currently shown in the detail pane (D3).
     selected_temp_id: Option<String>,
+    /// Compact Fermion metrics cache (selected running Fermion profile only).
+    metrics_cache: Option<FermionStatus>,
+    metrics_key: Option<(String, String, u16)>,
+    metrics_fetched_at: Option<Instant>,
 
     // ----- D4: system prompt library (Settings) -----
     /// Text search filter of the Settings prompt list.
@@ -263,6 +273,7 @@ impl Controller {
                 watcher: None,
                 watcher_error: None,
                 model_scan: Vec::new(),
+                fermion_models: Vec::new(),
                 draft: None,
                 selected_id: None,
                 issues_dismissed: false,
@@ -279,6 +290,9 @@ impl Controller {
                 profiles_model: Rc::new(VecModel::default()),
                 discovery: DiscoveryEngine::new(),
                 selected_temp_id: None,
+                metrics_cache: None,
+                metrics_key: None,
+                metrics_fetched_at: None,
                 prompt_search: String::new(),
                 prompt_tag_filter: None,
                 prompt_editor: None,
@@ -478,8 +492,12 @@ impl Controller {
         match &self.workspace {
             Some(ws) => {
                 self.model_scan = scan_model_directories(&ws.root, &ws.settings.model_directories);
+                self.fermion_models = discover_downloaded_models();
             }
-            None => self.model_scan.clear(),
+            None => {
+                self.model_scan.clear();
+                self.fermion_models.clear();
+            }
         }
     }
 
@@ -648,32 +666,58 @@ impl Controller {
         app.set_backend_labels(ModelRc::new(VecModel::from(view::backend_labels(ws, &self.registry))));
         app.set_has_backends(!ws.backends.is_empty());
 
-        let mut labels: Vec<SharedString> = Vec::with_capacity(self.model_scan.len() + 1);
-        labels.push(SharedString::from(QUICK_MODEL_PLACEHOLDER));
-        for model in &self.model_scan {
-            labels.push(SharedString::from(format!(
-                "{}  ·  {}",
-                model.file_name,
-                model.size_display()
-            )));
-        }
-        let dir_count = ws.settings.model_directories.len();
-        let hint = if dir_count == 0 {
-            "No model folders configured. Add folders in Settings to populate this list, or use Browse… to pick a .gguf file.".to_string()
-        } else if self.model_scan.is_empty() {
-            format!(
-                "No .gguf files found in the {dir_count} configured model folder(s). Check Settings → Model directories."
-            )
+        let kind = model_source_kind_for_schema(
+            self.draft.as_ref().and_then(|d| d.backend_id.as_deref()),
+            ws,
+            &self.registry,
+        );
+        if kind == ModelSourceKind::FermionModel {
+            let mut labels: Vec<SharedString> =
+                Vec::with_capacity(self.fermion_models.len() + 1);
+            labels.push(SharedString::from("Select a downloaded Fermion model…"));
+            for model in &self.fermion_models {
+                labels.push(SharedString::from(model.label()));
+            }
+            let hint = if self.fermion_models.is_empty() {
+                "No downloaded Fermion language models found locally (Neutrino-2, Neutrino-8B, Neutrino-0.6B). Download one with Fermion outside the app, or enter a local model path. The app never downloads models.".to_string()
+            } else {
+                format!(
+                    "{} downloaded Fermion language model(s) found locally. Only downloaded models are listed; the app never downloads models. You can also enter a local model path.",
+                    self.fermion_models.len()
+                )
+            };
+            app.set_model_quick_hint(hint.into());
+            app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
+            app.set_model_quick_enabled(!self.fermion_models.is_empty());
+            app.set_model_quick_index(0);
         } else {
-            format!(
-                "{} .gguf model(s) found in the {dir_count} configured model folder(s). Picking one fills the model path above.",
-                self.model_scan.len()
-            )
-        };
-        app.set_model_quick_hint(hint.into());
-        app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
-        app.set_model_quick_enabled(!self.model_scan.is_empty());
-        app.set_model_quick_index(0);
+            let mut labels: Vec<SharedString> = Vec::with_capacity(self.model_scan.len() + 1);
+            labels.push(SharedString::from(QUICK_MODEL_PLACEHOLDER));
+            for model in &self.model_scan {
+                labels.push(SharedString::from(format!(
+                    "{}  ·  {}",
+                    model.file_name,
+                    model.size_display()
+                )));
+            }
+            let dir_count = ws.settings.model_directories.len();
+            let hint = if dir_count == 0 {
+                "No model folders configured. Add folders in Settings to populate this list, or use Browse… to pick a .gguf file.".to_string()
+            } else if self.model_scan.is_empty() {
+                format!(
+                    "No .gguf files found in the {dir_count} configured model folder(s). Check Settings → Model directories."
+                )
+            } else {
+                format!(
+                    "{} .gguf model(s) found in the {dir_count} configured model folder(s). Picking one fills the model path above.",
+                    self.model_scan.len()
+                )
+            };
+            app.set_model_quick_hint(hint.into());
+            app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
+            app.set_model_quick_enabled(!self.model_scan.is_empty());
+            app.set_model_quick_index(0);
+        }
 
         if let Some(draft) = &self.draft {
             app.set_backend_index(backend_position(ws, draft.backend_id.as_deref()));
@@ -746,10 +790,62 @@ impl Controller {
         app.set_runtime_address("".into());
         app.set_runtime_error("".into());
         app.set_runtime_note("".into());
+        app.set_runtime_compat_warning("".into());
+        app.set_runtime_metrics_visible(false);
+        app.set_runtime_metrics_line("".into());
         app.set_can_start(false);
         app.set_can_stop(false);
         app.set_can_restart(false);
         app.set_can_chat(false);
+    }
+
+    /// Fetches Fermion `/api/status` for the selected running Fermion profile (throttled to
+    /// ~1.5 s). Failures are non-fatal; the metrics row shows a placeholder.
+    fn refresh_fermion_metrics(&mut self) {
+        let Some(ws) = self.workspace.clone() else {
+            self.metrics_cache = None;
+            self.metrics_key = None;
+            self.metrics_fetched_at = None;
+            return;
+        };
+        let profile = self
+            .draft
+            .as_ref()
+            .filter(|d| d.mode == DraftMode::Existing)
+            .and_then(|d| d.id.as_deref())
+            .and_then(|id| ws.profile(id));
+        let Some(profile) = profile else {
+            self.metrics_cache = None;
+            self.metrics_key = None;
+            self.metrics_fetched_at = None;
+            return;
+        };
+        let has_metrics = ws
+            .backend(&profile.backend)
+            .and_then(|b| self.registry.get(&b.adapter))
+            .is_some_and(|a| a.has_runtime_metrics());
+        let running = self.supervisor.state(&profile.id) == ProcessState::Running;
+        if !has_metrics || !running {
+            self.metrics_cache = None;
+            self.metrics_key = None;
+            self.metrics_fetched_at = None;
+            return;
+        }
+        let (host, port) = match self.supervisor.status(&profile.id) {
+            Some(status) if status.state.is_active() => (status.host.clone(), status.port),
+            _ => (profile.host.clone(), profile.port),
+        };
+        let key = (profile.id.clone(), host.clone(), port);
+        let due = self.metrics_key.as_ref() != Some(&key)
+            || self
+                .metrics_fetched_at
+                .map(|t| t.elapsed() >= Duration::from_millis(1500))
+                .unwrap_or(true);
+        if due {
+            self.metrics_key = Some(key);
+            self.metrics_fetched_at = Some(Instant::now());
+            self.metrics_cache = metrics::fetch_fermion_status(&host, port).ok();
+        }
     }
 
     /// Periodic tick from the `runtime-timer` (about twice per second): reaps finished
@@ -774,6 +870,7 @@ impl Controller {
             app.set_temp_open(false);
             app.set_selected_id("".into());
         }
+        self.refresh_fermion_metrics();
         self.refresh_runtime_ui();
         // If the profile of an open chat stopped (or restarted), enable/disable the chat.
         self.sync_chat_availability();
@@ -810,7 +907,7 @@ impl Controller {
     fn rows_now(&self, ws: &LoadedWorkspace) -> Vec<ProfileRow> {
         let conflicts = self.conflicts_now(ws);
         let temps = self.temp_list();
-        view::profile_rows(ws, &self.supervisor, &temps, &conflicts)
+        view::profile_rows(ws, &self.supervisor, &temps, &conflicts, &self.registry)
     }
 
     /// Re-scans the OS process table and reconciles it with the workspace and the supervisor:
@@ -995,6 +1092,13 @@ impl Controller {
             None
         };
         let app = self.ui.global::<App>();
+        let compat_warning = draft
+            .backend_id
+            .as_deref()
+            .and_then(|id| ws.health(id))
+            .and_then(|h| h.version_warning.clone())
+            .unwrap_or_default();
+        app.set_runtime_compat_warning(compat_warning.into());
         let Some(profile) = profile else {
             // New / unsaved profile: nothing can be started until it is saved.
             app.set_runtime_state("stopped".into());
@@ -1003,6 +1107,8 @@ impl Controller {
             app.set_runtime_address(draft_address.into());
             app.set_runtime_error("".into());
             app.set_runtime_note("Save the profile to start it.".into());
+            app.set_runtime_metrics_visible(false);
+            app.set_runtime_metrics_line("".into());
             app.set_can_start(false);
             app.set_can_stop(false);
             app.set_can_restart(false);
@@ -1068,11 +1174,30 @@ impl Controller {
         app.set_can_stop(can_stop);
         app.set_can_restart(can_restart);
         // Chat (D4): enabled only when the profile is running and its adapter supports chat.
-        let supports_chat = ws
+        let backend_adapter = ws
             .backend(&profile.backend)
-            .and_then(|b| self.registry.get(&b.adapter))
-            .is_some_and(|a| a.supports_chat());
+            .and_then(|b| self.registry.get(&b.adapter));
+        let supports_chat = backend_adapter.is_some_and(|a| a.supports_chat());
         app.set_can_chat(state == ProcessState::Running && supports_chat);
+        // Compact Fermion metrics row: selected running Fermion profile only.
+        let has_metrics = backend_adapter.is_some_and(|a| a.has_runtime_metrics());
+        if has_metrics && state == ProcessState::Running {
+            let key = (profile.id.clone(), status.host.clone(), status.port);
+            let line = if self.metrics_key.as_ref() == Some(&key) {
+                self.metrics_cache
+                    .as_ref()
+                    .map(FermionStatus::format_line)
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| "metrics unavailable".to_string())
+            } else {
+                "loading metrics…".to_string()
+            };
+            app.set_runtime_metrics_visible(true);
+            app.set_runtime_metrics_line(line.into());
+        } else {
+            app.set_runtime_metrics_visible(false);
+            app.set_runtime_metrics_line("".into());
+        }
     }
 
     // -----------------------------------------------------------------------------------
@@ -1100,15 +1225,6 @@ impl Controller {
         if !errors.is_empty() {
             return Err(format!("Cannot start \"{}\": {}", profile.name, errors.join("; ")));
         }
-        // Missing model files are only a warning in the config store, but they block Start.
-        let model_path = resolve_path(&ws.root, &profile.model);
-        if !model_path.is_file() {
-            return Err(format!(
-                "Cannot start \"{}\": the model file does not exist: {}",
-                profile.name,
-                model_path.display()
-            ));
-        }
         let backend = ws.backend(&profile.backend).ok_or_else(|| {
             format!("Cannot start \"{}\": Local Backend \"{}\" not found.", profile.name, profile.backend)
         })?;
@@ -1118,6 +1234,11 @@ impl Controller {
                 profile.name, backend.adapter
             ));
         };
+        // Missing model files are only a warning in the config store for llama.cpp, but they
+        // block Start; Fermion also requires locally downloaded weights (no implicit download).
+        adapter
+            .check_model_available(profile, &ws.root)
+            .map_err(|message| format!("Cannot start \"{}\": {message}", profile.name))?;
         let command = adapter
             .build_command(profile, backend, &ws.root)
             .map_err(|e| format!("Cannot start \"{}\": {e}", profile.name))?;
@@ -1668,8 +1789,24 @@ impl Controller {
             return;
         };
         let schema = schema_for_backend(draft.backend_id.as_deref(), &ws, &self.registry).unwrap_or(&[]);
-
-        let options_model = Rc::new(VecModel::from(view::option_rows(schema, &draft.options)));
+        let adapter = draft
+            .backend_id
+            .as_deref()
+            .and_then(|id| ws.backend(id))
+            .and_then(|b| self.registry.get(&b.adapter));
+        let model_kind = if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::FermionModel) {
+            "fermion"
+        } else {
+            "gguf"
+        };
+        let schema_label = adapter
+            .map(|a| format!("{} schema", a.engine()))
+            .unwrap_or_else(|| "schema".to_string());
+        let options_model = Rc::new(VecModel::from(view::option_rows(
+            schema,
+            &draft.options,
+            adapter,
+        )));
         let extra_model = Rc::new(VecModel::from(view::extra_arg_rows(
             &draft.extra_args,
             &draft.extra_arg_errors,
@@ -1687,6 +1824,8 @@ impl Controller {
             app.set_has_backends(!ws.backends.is_empty());
             app.set_backend_index(backend_position(&ws, draft.backend_id.as_deref()));
             app.set_draft_model(draft.model.clone().into());
+            app.set_draft_model_kind(model_kind.into());
+            app.set_draft_schema_label(schema_label.into());
             app.set_draft_host(draft.host.clone().into());
             app.set_draft_port(draft.port_text.clone().into());
             app.set_options_error(
@@ -1716,6 +1855,7 @@ impl Controller {
             app.set_selected_id(self.selected_id.clone().unwrap_or_default().into());
             app.set_editor_open(true);
         }
+        self.refresh_labels_ui(&ws);
         self.update_editor_notes_and_preview();
         self.update_runtime_ui();
     }
@@ -1725,14 +1865,17 @@ impl Controller {
         let (Some(ws), Some(draft)) = (&self.workspace, &self.draft) else {
             return;
         };
-        let (note, level) = model_note(draft, ws);
-        let backend_note = draft
-            .backend_id
-            .as_deref()
-            .and_then(|id| ws.health(id))
-            .and_then(|h| h.error.clone())
-            .map(|e| format!("{e} — fix it in Settings → Local Backends."))
-            .unwrap_or_default();
+        let (note, level) = model_note(draft, ws, &self.registry);
+        let backend_note = match draft.backend_id.as_deref().and_then(|id| ws.health(id)) {
+            Some(health) => {
+                if let Some(err) = &health.error {
+                    format!("{err} — fix it in Settings → Local Backends.")
+                } else {
+                    health.version_warning.clone().unwrap_or_default()
+                }
+            }
+            None => String::new(),
+        };
         let (command, error, can_copy) = build_preview(draft, ws, &self.registry);
         let app = self.ui.global::<App>();
         app.set_model_note(note.into());
@@ -1746,7 +1889,14 @@ impl Controller {
     fn rebuild_options_ui(&mut self) {
         let (Some(ws), Some(draft)) = (self.workspace.clone(), self.draft.clone()) else { return };
         let schema = schema_for_backend(draft.backend_id.as_deref(), &ws, &self.registry).unwrap_or(&[]);
-        let model = Rc::new(VecModel::from(view::option_rows(schema, &draft.options)));
+        let model = {
+            let adapter = draft
+                .backend_id
+                .as_deref()
+                .and_then(|id| ws.backend(id))
+                .and_then(|b| self.registry.get(&b.adapter));
+            Rc::new(VecModel::from(view::option_rows(schema, &draft.options, adapter)))
+        };
         self.options_model = model.clone();
         self.ui.global::<App>().set_options(ModelRc::new(model));
     }
@@ -1755,8 +1905,15 @@ impl Controller {
         let (Some(ws), Some(draft)) = (&self.workspace, &self.draft) else { return };
         let schema = schema_for_backend(draft.backend_id.as_deref(), ws, &self.registry).unwrap_or(&[]);
         if index < schema.len() && index < draft.options.len() {
-            self.options_model
-                .set_row_data(index, view::option_row(schema, &draft.options, index));
+            let row = {
+                let adapter = draft
+                    .backend_id
+                    .as_deref()
+                    .and_then(|id| ws.backend(id))
+                    .and_then(|b| self.registry.get(&b.adapter));
+                view::option_row(schema, &draft.options, index, adapter)
+            };
+            self.options_model.set_row_data(index, row);
         }
     }
 
@@ -1811,6 +1968,66 @@ impl Controller {
         self.finish_draft_edit();
     }
 
+    /// Applies the runtime backend's model preset (e.g. Neutrino-2 `ctx=131072`) to a new
+    /// draft, only for options still unset. Returns true when any option changed.
+    fn apply_model_preset(&mut self) -> bool {
+        let presets = self
+            .draft
+            .as_ref()
+            .filter(|d| d.mode == DraftMode::New)
+            .and_then(|draft| {
+                let ws = self.workspace.as_ref()?;
+                let adapter = draft
+                    .backend_id
+                    .as_deref()
+                    .and_then(|id| ws.backend(id))
+                    .and_then(|b| self.registry.get(&b.adapter))?;
+                Some(adapter.preset_options(&draft.model))
+            })
+            .unwrap_or_default();
+        if presets.is_empty() {
+            return false;
+        }
+        let Some(ws) = self.workspace.clone() else { return false };
+        let Some(mut draft) = self.draft.clone() else { return false };
+        let schema = schema_for_backend(draft.backend_id.as_deref(), &ws, &self.registry).unwrap_or(&[]);
+        let mut changed = false;
+        for (key, value) in presets {
+            if let Some(idx) = schema.iter().position(|s| s.key == key)
+                && idx < draft.options.len()
+                && !draft.options[idx].set
+                && let Ok(opt) = OptionDraft::from_value(&schema[idx], &value)
+            {
+                draft.options[idx] = opt;
+                changed = true;
+            }
+        }
+        if changed {
+            draft.touch();
+            self.draft = Some(draft);
+        }
+        changed
+    }
+
+    fn push_draft_schema_props(&self, ws: &LoadedWorkspace, draft: &ProfileDraft) {
+        let adapter = draft
+            .backend_id
+            .as_deref()
+            .and_then(|id| ws.backend(id))
+            .and_then(|b| self.registry.get(&b.adapter));
+        let kind = if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::FermionModel) {
+            "fermion"
+        } else {
+            "gguf"
+        };
+        let label = adapter
+            .map(|a| format!("{} schema", a.engine()))
+            .unwrap_or_else(|| "schema".to_string());
+        let app = self.ui.global::<App>();
+        app.set_draft_model_kind(kind.into());
+        app.set_draft_schema_label(label.into());
+    }
+
     fn on_backend_selected(&mut self, index: i32) {
         let (Some(ws), Some(mut draft)) = (self.workspace.clone(), self.draft.clone()) else { return };
         let new_id = usize::try_from(index)
@@ -1836,7 +2053,9 @@ impl Controller {
         draft.touch();
         draft.field_errors.remove("backend");
         draft.field_errors.remove("options");
-        self.draft = Some(draft.clone());
+        self.draft = Some(draft);
+        self.apply_model_preset();
+        let draft = self.draft.clone().unwrap_or_else(|| ProfileDraft::new(&ws, &self.registry));
         {
             let app = self.ui.global::<App>();
             app.set_error_backend("".into());
@@ -1844,8 +2063,10 @@ impl Controller {
             app.set_error_save("".into());
             app.set_backend_index(backend_position(&ws, draft.backend_id.as_deref()));
         }
-        // The schema may have changed: rebuild the form and the command preview.
+        self.push_draft_schema_props(&ws, &draft);
+        // The schema may have changed: rebuild the form, quick list and command preview.
         self.rebuild_options_ui();
+        self.refresh_labels_ui(&ws);
         self.finish_draft_edit();
     }
 
@@ -1859,6 +2080,9 @@ impl Controller {
             let app = self.ui.global::<App>();
             app.set_error_model("".into());
             app.set_error_save("".into());
+        }
+        if self.apply_model_preset() {
+            self.rebuild_options_ui();
         }
         self.finish_draft_edit();
     }
@@ -1875,6 +2099,9 @@ impl Controller {
             app.set_error_model("".into());
             app.set_error_save("".into());
             app.set_model_quick_index(0);
+        }
+        if self.apply_model_preset() {
+            self.rebuild_options_ui();
         }
         self.finish_draft_edit();
     }
@@ -1907,6 +2134,26 @@ impl Controller {
     }
 
     fn on_model_quick_selected(&mut self, index: i32) {
+        let kind = match &self.workspace {
+            Some(ws) => model_source_kind_for_schema(
+                self.draft.as_ref().and_then(|d| d.backend_id.as_deref()),
+                ws,
+                &self.registry,
+            ),
+            None => ModelSourceKind::GgufFile,
+        };
+        if kind == ModelSourceKind::FermionModel {
+            let picked = index
+                .checked_sub(1)
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| self.fermion_models.get(i).cloned());
+            if let Some(model) = picked {
+                self.set_model_from_path(std::path::Path::new(&model.alias));
+            } else {
+                self.ui.global::<App>().set_model_quick_index(0);
+            }
+            return;
+        }
         let picked = index
             .checked_sub(1)
             .and_then(|i| usize::try_from(i).ok())
@@ -1986,6 +2233,21 @@ impl Controller {
             return;
         }
         draft.options[index].select_enum(&schema[index], v);
+        draft.touch();
+        self.draft = Some(draft);
+        self.ui.global::<App>().set_error_save("".into());
+        self.update_option_row_ui(index);
+        self.finish_draft_edit();
+    }
+
+    fn on_option_preset_selected(&mut self, row: i32, value: String) {
+        let (Some(ws), Some(mut draft)) = (self.workspace.clone(), self.draft.clone()) else { return };
+        let Some(index) = usize::try_from(row).ok() else { return };
+        let schema = schema_for_backend(draft.backend_id.as_deref(), &ws, &self.registry).unwrap_or(&[]);
+        if index >= schema.len() || index >= draft.options.len() {
+            return;
+        }
+        draft.options[index].set_raw(&schema[index], &value);
         draft.touch();
         self.draft = Some(draft);
         self.ui.global::<App>().set_error_save("".into());
@@ -2275,7 +2537,14 @@ impl Controller {
         draft.save_error = general.join(" ");
         self.draft = Some(draft.clone());
 
-        let options_model = Rc::new(VecModel::from(view::option_rows(schema, &draft.options)));
+        let options_model = {
+            let adapter = draft
+                .backend_id
+                .as_deref()
+                .and_then(|id| ws.backend(id))
+                .and_then(|b| self.registry.get(&b.adapter));
+            Rc::new(VecModel::from(view::option_rows(schema, &draft.options, adapter)))
+        };
         let extra_model = Rc::new(VecModel::from(view::extra_arg_rows(
             &draft.extra_args,
             &draft.extra_arg_errors,
@@ -2525,7 +2794,7 @@ impl Controller {
             adapters.iter().map(|a| SharedString::from(a.label())).collect();
         let adapter_index = adapters
             .iter()
-            .position(|a| a.id() == editor.adapter_id)
+            .position(|a| a.accepts_id(&editor.adapter_id))
             .map(|i| i as i32)
             .unwrap_or(0);
         let is_new = editor.original_id.is_none();
@@ -2560,7 +2829,15 @@ impl Controller {
     fn update_backend_editor_check(&self) {
         let (Some(ws), Some(editor)) = (&self.workspace, &self.backend_editor) else { return };
         let (text, ok) = match check_executable(editor, ws, &self.registry) {
-            Ok(Some(exe)) => (format!("Executable found: {exe}"), true),
+            Ok(Some(exe)) => {
+                let mut text = format!("Executable found: {exe}");
+                if let Some(adapter) = self.registry.get(&editor.adapter_id) {
+                    if let Some(warning) = adapter.version_warning(Path::new(&exe)) {
+                        text.push_str(&format!("\n⚠ {warning}"));
+                    }
+                }
+                (text, true)
+            }
             Ok(None) => (String::new(), false),
             Err(message) => (message, false),
         };
@@ -2921,8 +3198,19 @@ impl Controller {
             self.toast("This backend does not support chat", true);
             return;
         }
-        let alias = Self::first_alias(profile.options.get("alias"));
+        let alias = if adapter.model_source_kind() == ModelSourceKind::FermionModel {
+            profile
+                .options
+                .get("served_model_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            Self::first_alias(profile.options.get("alias"))
+        };
         let defaults = ChatParams::from_profile(&profile, Some(adapter));
+        let supported_params = adapter.supported_chat_params().to_vec();
         let target = ChatTarget {
             id: profile.id,
             temporary: false,
@@ -2931,6 +3219,7 @@ impl Controller {
             port: status.port,
             alias,
             defaults,
+            supported_params,
         };
         self.open_chat_window(target);
     }
@@ -2973,14 +3262,26 @@ impl Controller {
             })
             .unwrap_or_default();
         let defaults = ChatParams::from_values(&values, Some(adapter));
+        let alias = if adapter.model_source_kind() == ModelSourceKind::FermionModel {
+            values
+                .get("served_model_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            temp.alias.clone()
+        };
+        let supported_params = adapter.supported_chat_params().to_vec();
         let target = ChatTarget {
             id: temp.id,
             temporary: true,
             name: temp.name,
             host: status.host,
             port: status.port,
-            alias: temp.alias,
+            alias,
             defaults,
+            supported_params,
         };
         self.open_chat_window(target);
     }
@@ -3037,6 +3338,9 @@ impl Controller {
             Some(alias) => alias.clone(),
             None => "(first model from /v1/models)".to_string(),
         };
+        let show_top_k = target.supported_params.contains(&"top_k");
+        let show_min_p = target.supported_params.contains(&"min_p");
+        let show_repeat_penalty = target.supported_params.contains(&"repeat_penalty");
         for app in self.chat_apps() {
             app.set_chat_title(format!("llamanager — Chat — {}", target.name).into());
             app.set_chat_profile_name(target.name.clone().into());
@@ -3049,6 +3353,9 @@ impl Controller {
             app.set_chat_imported_name("".into());
             app.set_chat_error("".into());
             app.set_chat_params_error("".into());
+            app.set_chat_show_top_k(show_top_k);
+            app.set_chat_show_min_p(show_min_p);
+            app.set_chat_show_repeat_penalty(show_repeat_penalty);
             app.set_chat_input("".into());
             app.set_chat_streaming(false);
             app.set_chat_status("Ready".into());
@@ -3063,18 +3370,46 @@ impl Controller {
         }
     }
 
-    /// Pushes the current parameter values and the defaults note to the sidebar fields.
+    /// Pushes the current parameter values and the runtime-specific defaults note.
     fn push_chat_params_ui(&self) {
         let params = &self.chat.params;
         let defaults = &self.chat_defaults;
+        let supported: Vec<&'static str> = self
+            .chat_target
+            .as_ref()
+            .map(|t| t.supported_params.clone())
+            .unwrap_or_else(|| llamanager_core::adapter::LLAMA_CHAT_PARAMS.to_vec());
+        let mut default_parts: Vec<String> = Vec::new();
+        for key in &supported {
+            let value = match *key {
+                "temperature" => defaults
+                    .temperature
+                    .map(llamanager_core::adapter::format_float)
+                    .unwrap_or_else(|| "unset".into()),
+                "top_p" => defaults
+                    .top_p
+                    .map(llamanager_core::adapter::format_float)
+                    .unwrap_or_else(|| "unset".into()),
+                "top_k" => defaults.top_k.map(|v| v.to_string()).unwrap_or_else(|| "unset".into()),
+                "min_p" => defaults
+                    .min_p
+                    .map(llamanager_core::adapter::format_float)
+                    .unwrap_or_else(|| "unset".into()),
+                "repeat_penalty" => defaults
+                    .repeat_penalty
+                    .map(llamanager_core::adapter::format_float)
+                    .unwrap_or_else(|| "unset".into()),
+                "max_tokens" => defaults
+                    .max_tokens
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unset (engine default)".into()),
+                _ => "unset".into(),
+            };
+            default_parts.push(format!("{key} {value}"));
+        }
         let note = format!(
-            "Defaults (from the profile options, else adapter defaults): temperature {}, top_p {}, top_k {}, min_p {}, repeat_penalty {}, max_tokens {}. Overrides apply to this chat session only and are never written to the profile JSON.",
-            defaults.temperature.map(llamanager_core::adapter::format_float).unwrap_or_else(|| "unset".into()),
-            defaults.top_p.map(llamanager_core::adapter::format_float).unwrap_or_else(|| "unset".into()),
-            defaults.top_k.map(|v| v.to_string()).unwrap_or_else(|| "unset".into()),
-            defaults.min_p.map(llamanager_core::adapter::format_float).unwrap_or_else(|| "unset".into()),
-            defaults.repeat_penalty.map(llamanager_core::adapter::format_float).unwrap_or_else(|| "unset".into()),
-            defaults.max_tokens.map(|v| v.to_string()).unwrap_or_else(|| "unset (engine default)".into()),
+            "Defaults (from the profile options, else runtime defaults): {}. Overrides apply to this chat session only and are never written to the profile JSON.",
+            default_parts.join(", ")
         );
         for app in self.chat_apps() {
             app.set_chat_param_temperature(params.format_param("temperature").into());
@@ -3207,6 +3542,9 @@ impl Controller {
             app.set_chat_param_min_p("".into());
             app.set_chat_param_repeat_penalty("".into());
             app.set_chat_param_max_tokens("".into());
+            app.set_chat_show_top_k(true);
+            app.set_chat_show_min_p(true);
+            app.set_chat_show_repeat_penalty(true);
         }
     }
 
@@ -3314,6 +3652,23 @@ impl Controller {
     }
 
     fn on_chat_param_edited(&mut self, key: String, text: String) {
+        let supported = self
+            .chat_target
+            .as_ref()
+            .is_some_and(|t| t.supported_params.contains(&key.as_str()));
+        if !supported {
+            let message = format!(
+                "{}: not supported by this runtime.",
+                chat::param_label(&key)
+            );
+            self.chat_params_invalid = true;
+            self.chat_params_error = message.clone();
+            for app in self.chat_apps() {
+                app.set_chat_params_error(message.clone().into());
+            }
+            self.update_chat_controls();
+            return;
+        }
         match self.chat.params.set_from_text(&key, &text) {
             Ok(()) => {
                 self.chat_params_invalid = false;
@@ -3404,6 +3759,7 @@ impl Controller {
             alias: target.alias.clone(),
             messages,
             params: self.chat.params.clone(),
+            supported_params: target.supported_params.clone(),
         };
         self.chat_stream = Some(ChatStream::spawn(request));
         self.chat_input.clear();
@@ -3782,13 +4138,30 @@ fn register_callbacks_on(ctl: &Rc<RefCell<Controller>>, actions: &Actions) {
         actions.on_browse_model(move || {
             run_native_dialog(
                 &c,
-                |ctl| ctl.browse_model_start(),
-                |start| {
-                    rfd::FileDialog::new()
-                        .set_title("Choose a GGUF model")
-                        .add_filter("GGUF model", &["gguf", "GGUF"])
-                        .set_directory(&start)
-                        .pick_file()
+                |ctl| {
+                    let kind = match &ctl.workspace {
+                        Some(ws) => model_source_kind_for_schema(
+                            ctl.draft.as_ref().and_then(|d| d.backend_id.as_deref()),
+                            ws,
+                            &ctl.registry,
+                        ),
+                        None => ModelSourceKind::GgufFile,
+                    };
+                    ctl.browse_model_start().map(|start| (start, kind))
+                },
+                |(start, kind)| {
+                    if kind == ModelSourceKind::FermionModel {
+                        rfd::FileDialog::new()
+                            .set_title("Choose a local Fermion model file")
+                            .set_directory(&start)
+                            .pick_file()
+                    } else {
+                        rfd::FileDialog::new()
+                            .set_title("Choose a GGUF model")
+                            .add_filter("GGUF model", &["gguf", "GGUF"])
+                            .set_directory(&start)
+                            .pick_file()
+                    }
                 },
                 |ctl, picked| ctl.apply_browse_model(picked),
             );
@@ -3813,6 +4186,12 @@ fn register_callbacks_on(ctl: &Rc<RefCell<Controller>>, actions: &Actions) {
         let c = Rc::clone(ctl);
         actions.on_option_enum_selected(move |row: i32, value: i32| {
             c.borrow_mut().on_option_enum_selected(row, value);
+        });
+    }
+    {
+        let c = Rc::clone(ctl);
+        actions.on_option_preset_selected(move |row: i32, value: SharedString| {
+            c.borrow_mut().on_option_preset_selected(row, value.to_string());
         });
     }
     with_index!(on_option_reset, on_option_reset);

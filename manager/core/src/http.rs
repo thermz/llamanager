@@ -68,6 +68,143 @@ pub fn get_status(host: &str, port: u16, path: &str, timeout: Duration) -> io::R
     parse_status_line(&collected)
 }
 
+/// Sends `GET <path> HTTP/1.1` to `host:port` and returns `(status_code, body)`.
+///
+/// Supports `Content-Length`, chunked transfer encoding and connection-close bodies. The
+/// response body is capped to 1 MiB (local status/metrics payloads are small).
+pub fn get_text(
+    host: &str,
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> io::Result<(u16, String)> {
+    use std::time::Instant;
+
+    let addrs: Vec<_> = (host, port).to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, format!("cannot resolve {host}")));
+    }
+    let mut last_err = None;
+    let mut stream = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let mut stream = stream.ok_or_else(|| {
+        last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no address to connect to"))
+    })?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    let host_header = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: llamanager\r\nAccept: application/json, */*\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes())?;
+    stream.flush()?;
+
+    const MAX_BODY: usize = 1024 * 1024;
+    let started = Instant::now();
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if raw.len() >= MAX_BODY + 64 * 1024 {
+            break;
+        }
+        if started.elapsed() > timeout {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "response timed out"));
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                if !raw.is_empty() {
+                    break;
+                }
+                return Err(e);
+            }
+        }
+    }
+    let status = parse_status_line(&raw)?;
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|p| p + 2))
+        .unwrap_or(raw.len());
+    let head = String::from_utf8_lossy(&raw[..header_end]);
+    let body_bytes = &raw[header_end.min(raw.len())..];
+    let mut chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in head.lines().skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            if name == "transfer-encoding" && value.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            } else if name == "content-length" {
+                content_length = value.parse::<usize>().ok();
+            }
+        }
+    }
+    let body_slice = if chunked {
+        decode_chunked(body_bytes)?
+    } else if let Some(len) = content_length {
+        body_bytes[..len.min(body_bytes.len())].to_vec()
+    } else {
+        body_bytes.to_vec()
+    };
+    let body_slice = if body_slice.len() > MAX_BODY {
+        body_slice[..MAX_BODY].to_vec()
+    } else {
+        body_slice
+    };
+    Ok((status, String::from_utf8_lossy(&body_slice).into_owned()))
+}
+
+fn decode_chunked(data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    loop {
+        while i + 1 < data.len() && data[i] == b'\r' && data[i + 1] == b'\n' {
+            i += 2;
+        }
+        let line_end = data[i..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .map(|p| i + p)
+            .or_else(|| data[i..].iter().position(|b| *b == b'\n').map(|p| i + p));
+        let Some(line_end) = line_end else { break };
+        let line = String::from_utf8_lossy(&data[i..line_end]);
+        let size_text = line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("invalid chunk size: {size_text:?}"))
+        })?;
+        i = line_end + if data.get(line_end) == Some(&b'\r') { 2 } else { 1 };
+        if size == 0 {
+            break;
+        }
+        if i + size > data.len() {
+            out.extend_from_slice(&data[i..]);
+            break;
+        }
+        out.extend_from_slice(&data[i..i + size]);
+        i += size;
+    }
+    Ok(out)
+}
+
 fn parse_status_line(bytes: &[u8]) -> io::Result<u16> {
     let text = String::from_utf8_lossy(bytes);
     let line = text.lines().next().unwrap_or("").trim_end_matches('\r');

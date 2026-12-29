@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapter::spec::canonicalize_path;
 use crate::adapter::{quote_arg, Adapter, AdapterRegistry, LaunchSpec, Lifecycle};
-use crate::model::{resolve_path, LocalBackend, Profile, DEFAULT_HOST};
+use crate::model::{LocalBackend, Profile, DEFAULT_HOST};
 use crate::port;
 use crate::process::{AdoptRequest, Supervisor};
 use crate::store::BackendHealth;
@@ -189,6 +189,12 @@ fn sniff_model(argv: &[String]) -> Option<String> {
         if let Some(v) = token.strip_prefix("--model=") {
             return Some(v.to_string());
         }
+        if token == "serve"
+            && let Some(next) = argv.get(i + 1)
+            && !next.starts_with('-')
+        {
+            return Some(next.clone());
+        }
         i += 1;
     }
     None
@@ -205,10 +211,15 @@ impl TemporaryProfile {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .filter(|s| !s.is_empty());
+                let exe_stem = process
+                    .executable
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "server".to_string());
                 let name = alias
                     .clone()
                     .or(model_stem)
-                    .unwrap_or_else(|| format!("llama-server (PID {})", process.pid));
+                    .unwrap_or_else(|| format!("{exe_stem} (PID {})", process.pid));
                 Self {
                     id,
                     pid: process.pid,
@@ -232,7 +243,12 @@ impl TemporaryProfile {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .filter(|s| !s.is_empty());
-                let name = model_stem.unwrap_or_else(|| format!("llama-server (PID {})", process.pid));
+                let exe_stem = process
+                    .executable
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "server".to_string());
+                let name = model_stem.unwrap_or_else(|| format!("{exe_stem} (PID {})", process.pid));
                 Self {
                     id,
                     pid: process.pid,
@@ -300,7 +316,9 @@ fn backend_matchers<'a>(ctx: &'a DiscoveryContext<'a>) -> Vec<BackendMatcher<'a>
             .backend_health
             .get(&backend.id)
             .and_then(|h| h.executable.clone())
-            .or_else(|| adapter.resolve_executable(&resolve_path(ctx.root, &backend.directory)).ok());
+            .or_else(|| {
+                crate::adapter::resolve_backend_executable(adapter, ctx.root, backend).ok()
+            });
         let Some(exe) = resolved else { continue };
         let canonical = std::fs::canonicalize(&exe).unwrap_or(exe);
         candidates.push((backend, adapter, canonical));
@@ -342,30 +360,44 @@ pub fn discover_backend_processes(ctx: &DiscoveryContext<'_>) -> Vec<DiscoveredP
         });
         let Some(raw_exe) = raw_exe else { continue };
         let canonical_exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
-        let Some(matcher) = matchers.iter().find(|m| m.executable == canonical_exe) else { continue };
-
         let argv = if process.argv.is_empty() {
             vec![canonical_exe.to_string_lossy().into_owned()]
         } else {
             process.argv.clone()
         };
         let raw_command = format_command(&argv);
-        let (parsed, parse_error) = match matcher.adapter.parse_launch_spec(&argv, process.cwd.as_deref()) {
-            Ok(mut spec) => {
-                // The OS-reported executable is the authority for identity (argv[0] may be a
-                // relative name resolved through PATH or a symlink).
-                spec.executable = canonical_exe.clone();
-                spec.adapter_id = matcher.adapter.id().to_string();
-                (Some(spec), None)
-            }
-            Err(e) => (None, Some(e.to_string())),
-        };
+
+        // Runtime backends declare how a running OS process is recognized. This supports
+        // interpreter-launched runtimes (Fermion) as well as directly executed ones (llama.cpp).
+        let matched = matchers.iter().find_map(|m| {
+            m.adapter
+                .match_process_argv(
+                    &canonical_exe,
+                    &argv,
+                    &m.executable,
+                    process.cwd.as_deref(),
+                )
+                .map(|effective| (m, effective))
+        });
+        let Some((matcher, effective_argv)) = matched else { continue };
+
+        let (parsed, parse_error) =
+            match matcher.adapter.parse_launch_spec(&effective_argv, process.cwd.as_deref()) {
+                Ok(mut spec) => {
+                    // The resolved backend executable is the authority for identity (argv[0]
+                    // may be a relative name resolved through PATH or a symlink).
+                    spec.executable = matcher.executable.clone();
+                    spec.adapter_id = matcher.adapter.id().to_string();
+                    (Some(spec), None)
+                }
+                Err(e) => (None, Some(e.to_string())),
+            };
         out.push(DiscoveredProcess {
             pid: process.pid,
             ppid: process.ppid,
             backend_id: matcher.backend_id.clone(),
             adapter_id: matcher.adapter.id().to_string(),
-            executable: canonical_exe,
+            executable: matcher.executable.clone(),
             argv,
             cwd: process.cwd.clone(),
             started_at_unix: process.started_at_unix,

@@ -34,6 +34,9 @@ export struct BackendRow {
     directory: string,
     ok: bool,
     status: string,
+    /// Non-blocking version/VCG compatibility warning (empty when compatible).
+    warning: bool,
+    warning-text: string,
 }
 
 export struct ModelDirRow {
@@ -57,6 +60,8 @@ export struct OptionRow {
     is-set: bool,
     default-text: string,
     error: string,
+    preset-labels: [string],
+    preset-values: [string],
 }
 
 export struct ExtraArgRow {
@@ -130,6 +135,10 @@ export global App {
     in-out property <int> backend-index: -1;
     in-out property <bool> has-backends: false;
     in-out property <string> draft-model: "";
+    /// Model source kind of the selected backend adapter: "gguf" | "fermion".
+    in-out property <string> draft-model-kind: "gguf";
+    /// Label of the selected runtime schema (e.g. "llama.cpp schema", "Fermion schema").
+    in-out property <string> draft-schema-label: "llama.cpp schema";
     in-out property <[string]> model-quick-labels;
     in-out property <int> model-quick-index: -1;
     in-out property <string> model-quick-hint: "";
@@ -160,6 +169,11 @@ export global App {
     in-out property <string> runtime-address: "";
     in-out property <string> runtime-error: "";
     in-out property <string> runtime-note: "";
+    /// Non-blocking VCG/version compatibility warning for the selected backend.
+    in-out property <string> runtime-compat-warning: "";
+    /// Compact Fermion metrics row (selected running Fermion profile only).
+    in-out property <bool> runtime-metrics-visible: false;
+    in-out property <string> runtime-metrics-line: "";
     in-out property <bool> can-start: false;
     in-out property <bool> can-stop: false;
     in-out property <bool> can-restart: false;
@@ -247,6 +261,10 @@ export global App {
     in-out property <string> chat-param-max-tokens: "";
     in-out property <string> chat-params-error: "";
     in-out property <string> chat-params-defaults-note: "";
+    /// Runtime-declared chat parameter visibility (Fermion hides the llama-only three).
+    in-out property <bool> chat-show-top-k: true;
+    in-out property <bool> chat-show-min-p: true;
+    in-out property <bool> chat-show-repeat-penalty: true;
     in-out property <[ChatBubble]> chat-messages;
     in-out property <string> chat-input: "";
     in-out property <bool> chat-streaming: false;
@@ -302,6 +320,7 @@ export global Actions {
     callback option-text-edited(int, string);
     callback option-bool-toggled(int, bool);
     callback option-enum-selected(int, int);
+    callback option-preset-selected(int, string);
     callback option-reset(int);
     callback extra-arg-edited(int, string);
     callback extra-arg-added();

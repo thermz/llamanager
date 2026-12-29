@@ -35,6 +35,8 @@ pub struct LocalBackend {
     pub id: String,
     pub name: String,
     pub adapter: String,
+    /// Optional directory containing the runtime executable. Empty/omitted means PATH.
+    #[serde(default)]
     pub directory: PathBuf,
 }
 
@@ -240,6 +242,15 @@ mod tests {
         assert_eq!(profile.host, "127.0.0.1");
         assert!(profile.options.is_empty());
         assert!(profile.extra_args.is_empty());
+    }
+
+    #[test]
+    fn omitted_backend_directory_defaults_to_empty() {
+        let json = r#"{
+          "schema_version": 1, "id": "b", "name": "B", "adapter": "fermion"
+        }"#;
+        let backend: LocalBackend = serde_json::from_str(json).unwrap();
+        assert!(backend.directory.as_os_str().is_empty());
     }
 
     #[test]

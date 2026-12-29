@@ -122,6 +122,11 @@ impl ChatParams {
     /// `max_tokens` has no adapter default: it stays unset unless present in the profile.
     pub fn from_values(values: &BTreeMap<String, Value>, adapter: Option<&dyn Adapter>) -> Self {
         let schema = adapter.map(|a| a.option_schema()).unwrap_or(&[]);
+        let supported: Vec<&str> = match adapter {
+            Some(adapter) => adapter.supported_chat_params().to_vec(),
+            None => PARAM_KEYS.to_vec(),
+        };
+        let is_supported = |key: &str| supported.contains(&key);
         let default_json = |key: &str| -> Option<Value> {
             schema
                 .iter()
@@ -129,12 +134,18 @@ impl ChatParams {
                 .and_then(|o| o.default_json())
         };
         let float = |key: &str| -> Option<f64> {
+            if !is_supported(key) {
+                return None;
+            }
             values
                 .get(key)
                 .and_then(json_as_f64)
                 .or_else(|| default_json(key).and_then(|v| json_as_f64(&v)))
         };
         let int = |key: &str| -> Option<i64> {
+            if !is_supported(key) {
+                return None;
+            }
             values
                 .get(key)
                 .and_then(json_as_i64)
@@ -146,7 +157,11 @@ impl ChatParams {
             top_k: int("top_k"),
             min_p: float("min_p"),
             repeat_penalty: float("repeat_penalty"),
-            max_tokens: values.get("max_tokens").and_then(json_as_i64).filter(|v| *v > 0),
+            max_tokens: if is_supported("max_tokens") {
+                values.get("max_tokens").and_then(json_as_i64).filter(|v| *v > 0)
+            } else {
+                None
+            },
         }
     }
 
@@ -187,22 +202,40 @@ impl ChatParams {
 
     /// Inserts the parameters that are set into a JSON object.
     pub fn insert_into(&self, map: &mut Map<String, Value>) {
-        if let Some(v) = self.temperature {
+        self.insert_into_supported(map, &PARAM_KEYS);
+    }
+
+    /// Inserts only the parameters present in `supported` (runtime capability declaration).
+    pub fn insert_into_supported(&self, map: &mut Map<String, Value>, supported: &[&str]) {
+        let allowed = |key: &str| supported.contains(&key);
+        if allowed("temperature")
+            && let Some(v) = self.temperature
+        {
             map.insert("temperature".into(), Value::from(v));
         }
-        if let Some(v) = self.top_p {
+        if allowed("top_p")
+            && let Some(v) = self.top_p
+        {
             map.insert("top_p".into(), Value::from(v));
         }
-        if let Some(v) = self.top_k {
+        if allowed("top_k")
+            && let Some(v) = self.top_k
+        {
             map.insert("top_k".into(), Value::from(v));
         }
-        if let Some(v) = self.min_p {
+        if allowed("min_p")
+            && let Some(v) = self.min_p
+        {
             map.insert("min_p".into(), Value::from(v));
         }
-        if let Some(v) = self.repeat_penalty {
+        if allowed("repeat_penalty")
+            && let Some(v) = self.repeat_penalty
+        {
             map.insert("repeat_penalty".into(), Value::from(v));
         }
-        if let Some(v) = self.max_tokens {
+        if allowed("max_tokens")
+            && let Some(v) = self.max_tokens
+        {
             map.insert("max_tokens".into(), Value::from(v));
         }
     }
@@ -255,17 +288,27 @@ pub fn build_request_body(model: &str, messages: &[ApiMessage], params: &ChatPar
 pub struct ChatRequest {
     pub host: String,
     pub port: u16,
-    /// Profile alias (`options.alias`); when absent/empty the first model from
-    /// `GET /v1/models` is used.
+    /// Profile alias (`options.alias`) or Fermion `served_model_name`; when absent/empty the
+    /// first model from `GET /v1/models` is used.
     pub alias: Option<String>,
     pub messages: Vec<ApiMessage>,
     pub params: ChatParams,
+    /// Runtime-declared supported chat parameters (defaults to the llama.cpp six).
+    pub supported_params: Vec<&'static str>,
 }
 
 impl ChatRequest {
     /// Request body using an explicitly resolved model name.
     pub fn build_body(&self, model: &str) -> Value {
-        build_request_body(model, &self.messages, &self.params)
+        let mut map = Map::new();
+        map.insert("model".into(), Value::String(model.to_string()));
+        map.insert(
+            "messages".into(),
+            serde_json::to_value(&self.messages).unwrap_or_else(|_| Value::Array(Vec::new())),
+        );
+        map.insert("stream".into(), Value::Bool(true));
+        self.params.insert_into_supported(&mut map, &self.supported_params);
+        Value::Object(map)
     }
 }
 
@@ -1561,6 +1604,7 @@ impl Conversation {
 mod tests {
     use super::*;
     use crate::adapter::llama_cpp::LlamaCppAdapter;
+    use crate::adapter::FermionAdapter;
     use serde_json::json;
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
@@ -1628,6 +1672,52 @@ mod tests {
         assert_eq!(params.temperature, Some(1.0));
         assert_eq!(params.top_p, None);
         assert_eq!(params.max_tokens, Some(128));
+    }
+
+    #[test]
+    fn fermion_declares_three_chat_params_and_body_only_sends_supported() {
+        let adapter = FermionAdapter;
+        assert_eq!(
+            adapter.supported_chat_params(),
+            &["temperature", "top_p", "max_tokens"]
+        );
+        let mut profile = Profile::new("p", "P", "b", "neutrino-2", "127.0.0.1", 8080);
+        profile.options.insert("temperature".into(), json!(0.4));
+        profile.options.insert("top_p".into(), json!(0.9));
+        // Unsupported keys are ignored even if present in a raw options map.
+        profile.options.insert("top_k".into(), json!(20));
+        let params = ChatParams::from_profile(&profile, Some(&adapter));
+        assert_eq!(params.temperature, Some(0.4));
+        assert_eq!(params.top_p, Some(0.9));
+        assert_eq!(params.top_k, None);
+        assert_eq!(params.min_p, None);
+        assert_eq!(params.repeat_penalty, None);
+        assert_eq!(params.max_tokens, None);
+
+        // Request body filters to declared supported params.
+        let params = ChatParams {
+            temperature: Some(0.4),
+            top_p: Some(0.9),
+            top_k: Some(20),
+            min_p: Some(0.05),
+            repeat_penalty: Some(1.1),
+            max_tokens: Some(64),
+        };
+        let request = ChatRequest {
+            host: "127.0.0.1".into(),
+            port: 8000,
+            alias: Some("neutrino-2".into()),
+            messages: vec![ApiMessage::user("hi")],
+            params,
+            supported_params: adapter.supported_chat_params().to_vec(),
+        };
+        let body = request.build_body("neutrino-2");
+        assert_eq!(body["temperature"], json!(0.4));
+        assert_eq!(body["top_p"], json!(0.9));
+        assert_eq!(body["max_tokens"], json!(64));
+        assert!(body.get("top_k").is_none());
+        assert!(body.get("min_p").is_none());
+        assert!(body.get("repeat_penalty").is_none());
     }
 
     #[test]
@@ -2082,6 +2172,7 @@ mod tests {
             alias: alias.map(str::to_string),
             messages: vec![ApiMessage::user("Say hi")],
             params: ChatParams { temperature: Some(0.2), max_tokens: Some(8), ..ChatParams::default() },
+            supported_params: PARAM_KEYS.to_vec(),
         }
     }
 

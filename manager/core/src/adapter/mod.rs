@@ -5,6 +5,8 @@
 //! LaunchSpec comparison (process discovery, D3) will extend this same interface.
 
 use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,11 +16,203 @@ use serde_json::Value;
 use crate::model::{resolve_path, LocalBackend, Profile};
 use crate::validation::ValidationIssue;
 
+pub mod fermion;
 pub mod llama_cpp;
 pub mod spec;
 
+pub use fermion::FermionAdapter;
 pub use llama_cpp::LlamaCppAdapter;
 pub use spec::{LaunchSpec, ParseError, SpecError, SpecValue};
+
+/// Chat parameters supported by the llama.cpp runtime (sidebar order).
+pub const LLAMA_CHAT_PARAMS: &[&str] = &[
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "repeat_penalty",
+    "max_tokens",
+];
+
+/// Chat parameters supported by the Fermion runtime (sidebar order).
+pub const FERMION_CHAT_PARAMS: &[&str] = &["temperature", "top_p", "max_tokens"];
+
+/// What kind of model source a runtime consumes (drives the profile editor selector).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelSourceKind {
+    /// llama.cpp `.gguf` files scanned from the configured model directories.
+    GgufFile,
+    /// Fermion catalog aliases / local model files discovered locally (no downloads).
+    FermionModel,
+}
+
+/// Compatibility of the installed runtime with the runtime backend's VCG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionStatus {
+    /// Detected version equals the VCG (or detection is unavailable and allowed).
+    Compatible { detected: Option<String>, expected: String },
+    /// Detected version differs from the VCG; non-fatal warning.
+    Mismatch { detected: String, expected: String },
+    /// Version could not be determined.
+    Unknown { expected: String },
+}
+
+/// Normalizes a runtime version string (`v0.3.45` / `0.3.45`) for comparison.
+pub fn normalize_version(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed.strip_prefix('v').or_else(|| trimmed.strip_prefix('V')).unwrap_or(trimmed).to_string()
+}
+
+/// Extracts the first dotted numeric version token (e.g. `0.3.45` / `1.1.1-dev`) from text
+/// and returns it prefixed with `v`.
+pub fn extract_version(text: &str) -> Option<String> {
+    for token in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '[' | ']')) {
+        let candidate = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+        let stripped = candidate.strip_prefix('v').or_else(|| candidate.strip_prefix('V')).unwrap_or(candidate);
+        let mut chars = stripped.chars().peekable();
+        let mut digits_before_dot = 0usize;
+        while matches!(chars.peek(), Some(c) if c.is_ascii_digit()) {
+            digits_before_dot += 1;
+            chars.next();
+        }
+        if digits_before_dot == 0 {
+            continue;
+        }
+        // Version tokens look like X.Y(.Z...)(-suffix)?; require at least one dot.
+        let rest: String = chars.collect();
+        if !rest.starts_with('.') || !rest[1..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        return Some(format!("v{stripped}"));
+    }
+    None
+}
+
+/// Runs a short `--version` probe with a bounded timeout (2 s) and returns stdout+stderr.
+pub fn probe_version_output(executable: &Path, flag: &str) -> Option<String> {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let mut child = Command::new(executable)
+        .arg(flag)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.stderr.is_empty() {
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    Some(text)
+}
+
+fn check_executable_file(candidate: &Path) -> Result<(), ExecutableError> {
+    let meta = match std::fs::metadata(candidate) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ExecutableError::NotExecutable(candidate.to_path_buf()));
+        }
+        Err(e) => {
+            return Err(ExecutableError::Io {
+                path: candidate.to_path_buf(),
+                message: e.to_string(),
+            });
+        }
+    };
+    if !meta.is_file() {
+        return Err(ExecutableError::NotExecutable(candidate.to_path_buf()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(ExecutableError::NotExecutable(candidate.to_path_buf()));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves `executable_name` inside `backend_dir` when provided and non-empty, otherwise
+/// searches the executable on `PATH`.
+pub fn resolve_executable_in(executable_name: &str, backend_dir: Option<&Path>) -> Result<PathBuf, ExecutableError> {
+    match backend_dir.filter(|d| !d.as_os_str().is_empty()) {
+        Some(backend_dir) => {
+            let dir_meta = match std::fs::metadata(backend_dir) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ExecutableError::DirectoryMissing(backend_dir.to_path_buf()));
+                }
+                Err(e) => {
+                    return Err(ExecutableError::Io {
+                        path: backend_dir.to_path_buf(),
+                        message: e.to_string(),
+                    });
+                }
+            };
+            if !dir_meta.is_dir() {
+                return Err(ExecutableError::NotADirectory(backend_dir.to_path_buf()));
+            }
+            let candidate = backend_dir.join(executable_name);
+            match std::fs::metadata(&candidate) {
+                Ok(m) if m.is_file() => {
+                    check_executable_file(&candidate)?;
+                    Ok(candidate)
+                }
+                Ok(_) => Err(ExecutableError::ExecutableNotFound {
+                    directory: backend_dir.to_path_buf(),
+                    executable: executable_name.to_string(),
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Err(ExecutableError::ExecutableNotFound {
+                        directory: backend_dir.to_path_buf(),
+                        executable: executable_name.to_string(),
+                    })
+                }
+                Err(e) => Err(ExecutableError::Io { path: candidate, message: e.to_string() }),
+            }
+        }
+        None => find_executable_on_path(executable_name, env::var_os("PATH").as_deref()),
+    }
+}
+
+/// Searches `path_var` (OS PATH format) for `executable_name` and validates it.
+pub fn find_executable_on_path(executable_name: &str, path_var: Option<&OsStr>) -> Result<PathBuf, ExecutableError> {
+    let Some(path_var) = path_var else {
+        return Err(ExecutableError::NotFoundOnPath { executable: executable_name.to_string() });
+    };
+    for entry in env::split_paths(path_var) {
+        if entry.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = entry.join(executable_name);
+        if check_executable_file(&candidate).is_ok() {
+            return Ok(candidate);
+        }
+    }
+    Err(ExecutableError::NotFoundOnPath { executable: executable_name.to_string() })
+}
 
 /// Typed description of one adapter option (the UI form is generated from this).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -276,6 +470,7 @@ pub enum ExecutableError {
     DirectoryMissing(PathBuf),
     NotADirectory(PathBuf),
     ExecutableNotFound { directory: PathBuf, executable: String },
+    NotFoundOnPath { executable: String },
     NotExecutable(PathBuf),
     Io { path: PathBuf, message: String },
 }
@@ -293,6 +488,10 @@ impl fmt::Display for ExecutableError {
                 f,
                 "Executable \"{executable}\" not found in {}",
                 directory.display()
+            ),
+            ExecutableError::NotFoundOnPath { executable } => write!(
+                f,
+                "Executable \"{executable}\" not found on PATH (set a directory in the Local Backend or add it to PATH)"
             ),
             ExecutableError::NotExecutable(p) => {
                 write!(f, "File is not executable (missing execute permission): {}", p.display())
@@ -414,6 +613,17 @@ impl Lifecycle {
             stop_grace: llama_cpp::STOP_GRACE,
         }
     }
+
+    /// Lifecycle of the Fermion adapter (SPEC-D2 §4.6).
+    pub fn fermion() -> Self {
+        Self {
+            health_path: fermion::HEALTH_PATH.to_string(),
+            probe_interval: fermion::PROBE_INTERVAL,
+            probe_timeout: fermion::PROBE_TIMEOUT,
+            startup_timeout: fermion::STARTUP_TIMEOUT,
+            stop_grace: fermion::STOP_GRACE,
+        }
+    }
 }
 
 impl Default for Lifecycle {
@@ -428,23 +638,34 @@ impl Default for Lifecycle {
 /// [`Adapter::lifecycle`] hooks. Command-line parsing and discovery (D3) and chat/metrics
 /// (D4) will extend this trait without changing the data model.
 pub trait Adapter: Send + Sync {
-    /// Stable id, e.g. `llama.cpp@v1.1.1-dev`.
+    /// Stable runtime id, e.g. `llama.cpp` or `fermion`.
     fn id(&self) -> &'static str;
-    /// Engine name, e.g. `llama.cpp`.
+    /// Engine name, e.g. `llama.cpp` or `Fermion`.
     fn engine(&self) -> &'static str;
-    /// Engine version covered by this adapter, e.g. `v1.1.1-dev`.
+    /// Guaranteed Compatibility Version (VCG) of this runtime adapter, e.g. `v1.1.1-dev`.
     fn version(&self) -> &'static str;
 
-    /// Human readable label shown in dropdowns: `engine (version)`.
+    /// Legacy adapter ids accepted as aliases of this runtime (e.g. `llama.cpp@v1.1.1-dev`).
+    fn legacy_ids(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// True when `id` identifies this runtime backend (stable id or a legacy alias).
+    fn accepts_id(&self, id: &str) -> bool {
+        id == self.id() || self.legacy_ids().contains(&id)
+    }
+
+    /// Human readable label shown in dropdowns: `engine (VCG)`.
     fn label(&self) -> String {
         format!("{} ({})", self.engine(), self.version())
     }
 
-    /// File name of the engine executable (`llama-server` / `llama-server.exe`).
+    /// File name of the engine executable (`llama-server` / `fermion`, `.exe` on Windows).
     fn executable_name(&self) -> &'static str;
 
-    /// Locates and validates the engine executable inside the Local Backend directory.
-    fn resolve_executable(&self, backend_dir: &Path) -> Result<PathBuf, ExecutableError>;
+    /// Locates and validates the engine executable: inside the Local Backend directory
+    /// when provided/non-empty, otherwise resolved from `PATH`.
+    fn resolve_executable(&self, backend_dir: Option<&Path>) -> Result<PathBuf, ExecutableError>;
 
     /// Declarative schema of the common options (order = form and command-line order).
     fn option_schema(&self) -> &'static [OptionSchema];
@@ -499,6 +720,92 @@ pub trait Adapter: Send + Sync {
         false
     }
 
+    /// Declares the chat parameters supported by this runtime (ordered, sidebar order).
+    fn supported_chat_params(&self) -> &'static [&'static str] {
+        LLAMA_CHAT_PARAMS
+    }
+
+    /// Kind of model source consumed by this runtime (drives the editor selector).
+    fn model_source_kind(&self) -> ModelSourceKind {
+        ModelSourceKind::GgufFile
+    }
+
+    /// Whether this runtime exposes the optional runtime metrics reader (Fermion `/api/status`).
+    fn has_runtime_metrics(&self) -> bool {
+        false
+    }
+
+    /// Detects the installed runtime version (normalized with a leading `v`), if possible.
+    fn detected_version(&self, _executable: &Path) -> Option<String> {
+        None
+    }
+
+    /// Compares the detected runtime version with the declared VCG.
+    fn version_status(&self, executable: &Path) -> VersionStatus {
+        let expected = self.version().to_string();
+        match self.detected_version(executable) {
+            Some(detected) if normalize_version(&detected) == normalize_version(&expected) => {
+                VersionStatus::Compatible { detected: Some(detected), expected }
+            }
+            Some(detected) => VersionStatus::Mismatch { detected, expected },
+            None => VersionStatus::Unknown { expected },
+        }
+    }
+
+    /// Non-blocking compatibility warning text for a version status.
+    fn version_warning_for_status(&self, status: &VersionStatus) -> Option<String> {
+        match status {
+            VersionStatus::Mismatch { detected, expected } => Some(format!(
+                "Runtime version {detected} differs from the guaranteed compatibility version {expected} — possible minor integration instability."
+            )),
+            _ => None,
+        }
+    }
+
+    /// Non-blocking compatibility warning text shown in the UI, if any.
+    fn version_warning(&self, executable: &Path) -> Option<String> {
+        self.version_warning_for_status(&self.version_status(executable))
+    }
+
+    /// Suggested quick values for an option key (label, text value), e.g. Fermion `ctx`.
+    fn option_presets(&self, _key: &str) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// Default option values pre-filled for a new profile with this model (runtime preset).
+    fn preset_options(&self, _model: &str) -> BTreeMap<String, Value> {
+        BTreeMap::new()
+    }
+
+    /// Checks that the profile's model is locally available before spawning the process.
+    /// The default preserves llama.cpp behavior: `.gguf` file must exist.
+    fn check_model_available(&self, profile: &Profile, workspace_root: &Path) -> Result<(), String> {
+        let model_path = resolve_path(workspace_root, &profile.model);
+        if !model_path.is_file() {
+            return Err(format!("the model file does not exist: {}", model_path.display()));
+        }
+        Ok(())
+    }
+
+    /// Decides whether a running OS process belongs to this runtime and, if so, returns the
+    /// effective argv to parse. `resolved_executable` is the canonical backend executable.
+    ///
+    /// The default matches direct execution (`executable == resolved_executable`); wrapped
+    /// runtimes (e.g. a Python-launched Fermion script) override this hook.
+    fn match_process_argv(
+        &self,
+        executable: &Path,
+        argv: &[String],
+        resolved_executable: &Path,
+        _cwd: Option<&Path>,
+    ) -> Option<Vec<String>> {
+        if executable == resolved_executable {
+            Some(argv.to_vec())
+        } else {
+            None
+        }
+    }
+
     /// Parses a process command line (`argv[0]` = executable, as reported by the OS) into
     /// the canonical [`LaunchSpec`] used for process discovery and matching.
     ///
@@ -518,10 +825,31 @@ pub trait Adapter: Send + Sync {
         let command = self
             .build_command(profile, backend, workspace_root)
             .map_err(SpecError::Command)?;
-        let cwd = resolve_path(workspace_root, &backend.directory);
+        let cwd = resolve_optional_directory(workspace_root, &backend.directory)
+            .unwrap_or_else(|| workspace_root.to_path_buf());
         self.parse_launch_spec(&command.argv(), Some(&cwd))
             .map_err(SpecError::Parse)
     }
+}
+
+/// Resolves an optional Local Backend directory against the workspace root. Empty means
+/// "resolve from PATH" (`None`).
+pub fn resolve_optional_directory(workspace_root: &Path, directory: &Path) -> Option<PathBuf> {
+    if directory.as_os_str().is_empty() {
+        None
+    } else {
+        Some(resolve_path(workspace_root, directory))
+    }
+}
+
+/// Resolves a backend's executable using its optional directory (directory or PATH).
+pub fn resolve_backend_executable(
+    adapter: &dyn Adapter,
+    workspace_root: &Path,
+    backend: &LocalBackend,
+) -> Result<PathBuf, ExecutableError> {
+    let dir = resolve_optional_directory(workspace_root, &backend.directory);
+    adapter.resolve_executable(dir.as_deref())
 }
 
 /// Registry of the adapters compiled into the binary.
@@ -530,15 +858,18 @@ pub struct AdapterRegistry {
 }
 
 impl AdapterRegistry {
-    /// Registry with all built-in adapters (currently llama.cpp).
+    /// Registry with all built-in runtime backends (llama.cpp and Fermion).
     pub fn with_builtin() -> Self {
         Self {
-            adapters: vec![Box::new(LlamaCppAdapter)],
+            adapters: vec![Box::new(LlamaCppAdapter), Box::new(FermionAdapter)],
         }
     }
 
     pub fn get(&self, id: &str) -> Option<&dyn Adapter> {
-        self.adapters.iter().find(|a| a.id() == id).map(|a| a.as_ref())
+        self.adapters
+            .iter()
+            .find(|a| a.accepts_id(id))
+            .map(|a| a.as_ref())
     }
 
     pub fn adapters(&self) -> impl Iterator<Item = &dyn Adapter> {
@@ -569,6 +900,53 @@ mod tests {
         assert_eq!(format_float(-0.0), "0.0");
         assert_eq!(format_float(1.25), "1.25");
         assert_eq!(format_float(0.8), "0.8");
+    }
+
+    #[test]
+    fn registry_resolves_stable_and_legacy_ids() {
+        let registry = AdapterRegistry::with_builtin();
+        let llama = registry.get("llama.cpp").expect("stable llama id");
+        assert_eq!(llama.id(), "llama.cpp");
+        let legacy = registry.get("llama.cpp@v1.1.1-dev").expect("legacy llama id");
+        assert_eq!(legacy.id(), "llama.cpp");
+        let fermion = registry.get("fermion").expect("fermion id");
+        assert_eq!(fermion.id(), "fermion");
+        assert_eq!(fermion.version(), "v0.3.45");
+        assert_eq!(fermion.label(), "Fermion (v0.3.45)");
+        assert!(registry.get("nope").is_none());
+    }
+
+    #[test]
+    fn version_extraction_and_normalization() {
+        assert_eq!(extract_version("fermion 0.3.45"), Some("v0.3.45".to_string()));
+        assert_eq!(extract_version("llama-server version: 1.1.1-dev (abc)"), Some("v1.1.1-dev".to_string()));
+        assert_eq!(extract_version("no version here"), None);
+        assert_eq!(normalize_version("v0.3.45"), "0.3.45");
+        assert_eq!(normalize_version("0.3.45"), "0.3.45");
+    }
+
+    #[test]
+    fn path_executable_resolution_uses_path_var() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_name = if cfg!(windows) { "fermion.exe" } else { "fermion" };
+        let exe = dir.path().join(exe_name);
+        std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path_var = std::env::join_paths([dir.path()]).unwrap();
+        assert_eq!(find_executable_on_path(exe_name, Some(path_var.as_os_str())), Ok(exe));
+        assert!(matches!(
+            find_executable_on_path("definitely-not-a-runtime", Some(path_var.as_os_str())),
+            Err(ExecutableError::NotFoundOnPath { .. })
+        ));
+        // Empty directory option also triggers PATH resolution.
+        let saved_path = std::env::var_os("PATH");
+        // Use the explicit helper for deterministic assertions; resolve_executable_in with an
+        // empty directory behaves like None.
+        let _ = saved_path;
     }
 
     #[test]

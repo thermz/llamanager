@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::adapter::{Adapter, AdapterRegistry};
 use crate::atomic::write_json_atomic;
 use crate::model::{
-    resolve_path, LocalBackend, Profile, SystemPrompt, WorkspaceSettings, SCHEMA_VERSION,
+    LocalBackend, Profile, SystemPrompt, WorkspaceSettings, SCHEMA_VERSION,
 };
 use crate::slug::{is_valid_id, MAX_ID_LEN};
 use crate::validation::{has_errors, validate_host, Severity, ValidationIssue};
@@ -90,11 +90,16 @@ impl fmt::Display for ConfigIssue {
     }
 }
 
-/// Health of a Local Backend: whether its engine executable currently resolves.
+/// Health of a Local Backend: whether its runtime executable currently resolves, plus
+/// non-blocking version/VCG information.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackendHealth {
     pub executable: Option<PathBuf>,
     pub error: Option<String>,
+    /// Detected runtime version (normalized with leading `v`), when determinable.
+    pub version: Option<String>,
+    /// Non-blocking VCG compatibility warning, when applicable.
+    pub version_warning: Option<String>,
 }
 
 impl BackendHealth {
@@ -102,15 +107,26 @@ impl BackendHealth {
         self.error.is_none()
     }
 
-    /// Resolves the executable using the adapter registered for the backend.
+    /// Resolves the executable using the adapter registered for the backend (directory when
+    /// provided, otherwise PATH) and probes the runtime version against the VCG.
     pub fn check(adapter: &dyn Adapter, workspace_root: &Path, backend: &LocalBackend) -> Self {
-        if backend.directory.as_os_str().is_empty() {
-            return Self { executable: None, error: Some("Directory is required.".to_string()) };
-        }
-        let dir = resolve_path(workspace_root, &backend.directory);
-        match adapter.resolve_executable(&dir) {
-            Ok(exe) => Self { executable: Some(exe), error: None },
-            Err(e) => Self { executable: None, error: Some(e.to_string()) },
+        match crate::adapter::resolve_backend_executable(adapter, workspace_root, backend) {
+            Ok(exe) => {
+                let status = adapter.version_status(&exe);
+                let version = match &status {
+                    crate::adapter::VersionStatus::Compatible { detected, .. } => detected.clone(),
+                    crate::adapter::VersionStatus::Mismatch { detected, .. } => Some(detected.clone()),
+                    crate::adapter::VersionStatus::Unknown { .. } => None,
+                };
+                let version_warning = adapter.version_warning_for_status(&status);
+                Self { executable: Some(exe), error: None, version, version_warning }
+            }
+            Err(e) => Self {
+                executable: None,
+                error: Some(e.to_string()),
+                version: None,
+                version_warning: None,
+            },
         }
     }
 }
@@ -152,6 +168,8 @@ impl LoadedWorkspace {
         self.backend_health.get(backend_id).cloned().unwrap_or(BackendHealth {
             executable: None,
             error: Some("Local Backend not found.".to_string()),
+            version: None,
+            version_warning: None,
         })
     }
 }
@@ -604,10 +622,8 @@ pub fn validate_backend(
             issues.push(ValidationIssue::error("adapter", message));
         }
         Some(adapter) => {
-            if backend.directory.as_os_str().is_empty() {
-                issues.push(ValidationIssue::error("directory", "Directory is required."));
-            } else if let Err(e) =
-                adapter.resolve_executable(&resolve_path(workspace_root, &backend.directory))
+            if let Err(e) =
+                crate::adapter::resolve_backend_executable(adapter, workspace_root, backend)
             {
                 issues.push(ValidationIssue::error("directory", e.to_string()));
             }

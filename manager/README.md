@@ -1,9 +1,33 @@
 # llamanager
 
 Desktop app (Rust + [Slint](https://slint.dev/), native, no webview) to view, compose and govern
-local language models. Specifications: [SPEC.md](SPEC.md), plan: [PLAN.md](PLAN.md).
+local language models. Specifications: [SPEC.md](SPEC.md), runtime-backend delta
+[SPEC-D2.md](SPEC-D2.md), plan: [PLAN.md](PLAN.md).
 
-**Status: D4 complete** — all four deliverables are implemented:
+**Status: D4 + runtime-backend delta (SPEC-D2) complete** — the runtime layer now supports
+two compiled-in runtime backends:
+
+* **Generic RuntimeBackend contract** — stable runtime ids `llama.cpp` and `fermion`, a
+  Guaranteed Compatibility Version (VCG: `v1.1.1-dev` / `v0.3.45`) reported with a small
+  non-blocking ⚠️ warning in **Local Backends** and the profile runtime bar on mismatch,
+  optional Local Backend directory with `PATH` fallback, legacy `llama.cpp@v1.1.1-dev`
+  backend files accepted without forced migration, runtime-declared chat parameters and
+  process-identity hook.
+* **Fermion v0.3.45 + Neutrino-2** — `fermion serve` command build/parse, LaunchSpec,
+  health/stop lifecycle, adoption of interpreter-launched external `fermion serve`
+  processes, local-only discovery of downloaded language models (Neutrino-2, Neutrino-8B,
+  Neutrino-0.6B; Phonon excluded, no downloads), Neutrino-2 preset `ctx=131072`, options
+  `ctx` (32K/65K/131K/custom), `kv`, `effort`, `served_model_name`, `temperature`, `top_p`,
+  `max_new`, `no_spec` plus `extra_args`, chat with only `temperature`/`top_p`/`max_tokens`
+  and a compact runtime-bar metrics row from `GET /api/status` (model, context used/max, KV
+  label/size, resident/footprint memory, decode tok/s, spec/draft state, effort). Collider
+  and Phonon are explicitly excluded; the app consumes the existing Fermion installation and
+  weights without installing/downloading anything.
+* **Tests** — unit tests + fake HTTP/server tests cover the delta (including a headless UI
+  test for Fermion model selector/preset/VCG warning); the reduced-context live
+  Fermion/Neutrino-2 integration test is manual and intentionally not in the automatic suite.
+
+**Earlier deliverables (D1–D4)** — all four are implemented:
 D1 foundations (workspace, Local Backends, Profiles, command preview, watcher), D2 **process
 execution** (detached start, health polling, PID/uptime dashboard, Start / Stop / Restart,
 graceful stop with forced-kill fallback, blocking occupied-port dialog), D3 **process discovery,
@@ -96,9 +120,10 @@ the lab (`models/`, `llama.cpp/`, `scripts/`, ...), otherwise the lab root when 
 
 ```bash
 cd manager
-cargo test --workspace        # 151 tests: 120 core unit tests + 8 real llama-server integration
-                              # tests + 18 UI/draft/view tests (incl. 5 headless Slint flows with D4)
-                              # + 5 fake-llama-server fixture tests (2 unit + 3 smoke)
+cargo test --workspace        # core unit tests (incl. Fermion adapter/metrics/chat params),
+                              # real llama-server integration tests, fake-server fixture tests and
+                              # headless UI tests (incl. Fermion model selector/preset/VCG warning).
+                              # The live Fermion/Neutrino-2 reduced-context test is manual only.
 cargo clippy --workspace --all-targets
 cargo build --release
 ```
@@ -526,15 +551,26 @@ cargo build --release
 
 ### Saved JSON
 
-`backends/<id>.json`
+`backends/<id>.json` (stable ids `llama.cpp` / `fermion`; legacy `llama.cpp@v1.1.1-dev`
+is still accepted; `directory` is optional and empty means `PATH`)
 
 ```json
 {
   "schema_version": 1,
   "id": "lab-llama-cpp",
   "name": "Lab llama.cpp",
-  "adapter": "llama.cpp@v1.1.1-dev",
+  "adapter": "llama.cpp",
   "directory": "/path/to/llama.cpp/bin"
+}
+```
+
+```json
+{
+  "schema_version": 1,
+  "id": "fermion-0-3-45",
+  "name": "Fermion (v0.3.45)",
+  "adapter": "fermion",
+  "directory": ""
 }
 ```
 
@@ -682,9 +718,13 @@ manager/
 │   ├── src/atomic.rs     atomic write (temp + fsync + rename)
 │   ├── src/model.rs      LocalBackend, Profile, SystemPrompt, WorkspaceSettings (+ JSON serde)
 │   ├── src/validation.rs ValidationIssue, host validation
-│   ├── src/adapter/      Adapter trait (+ Lifecycle, supports_chat, parse_launch_spec / launch_spec), registry, option schema;
+│   ├── src/adapter/      Adapter trait (+ Lifecycle, VCG/version status, supports_chat, chat params, model source kind,
+│   │   │                 process identity hook, option presets, parse_launch_spec / launch_spec), registry, option schema;
 │   │   ├── spec.rs       canonical LaunchSpec, SpecValue, parse/command errors, path/host/extra-arg normalization
-│   │   └── llama_cpp.rs  llama.cpp (v1.1.1-dev): schema, executable, command build, argv parser, lifecycle hooks, chat capability
+│   │   ├── llama_cpp.rs  llama.cpp (VCG v1.1.1-dev): schema, executable/PATH, command build, argv parser, lifecycle, legacy id
+│   │   └── fermion.rs    Fermion (VCG v0.3.45): local downloaded language models, Neutrino-2 preset, schema/validation,
+│   │                     command build/parse, interpreter process identity, lifecycle, chat params, local-only discovery
+│   ├── src/metrics.rs    Fermion GET /api/status parser + compact metrics row formatter
 │   ├── src/store.rs      workspace layout, loading, validation, CRUD (backends, profiles, system prompts, tag/search filter)
 │   ├── src/chat.rs       D4: Slint-free OpenAI-compatible chat client — ChatParams, request builder, /v1/models fallback,
 │   │                     SSE parser, llama.cpp timings, SpeedTracker estimate, chunked HTTP body decoding,
@@ -722,10 +762,12 @@ D4 (system prompt library + chat):
   chat** to start fresh). Non-streaming tool/function calling, multi-modal content parts and
   `n_predict` are not used — requests use the OpenAI keys `model`, `messages`, `stream` and
   the six sidebar parameters (`max_tokens`, not `n_predict`).
-* **Model fallback** (`/v1/models` when the profile has no `alias`) is resolved lazily in the
-  reader thread at send time; the chat header shows `(first model from /v1/models)` rather
-  than updating with the resolved id after the first send. The alias string is used verbatim
-  (for a comma-separated llama.cpp alias list the first entry is used).
+* **Model fallback** (`/v1/models` when the profile has no `alias`/`served_model_name`) is
+  resolved lazily in the reader thread at send time; the chat header shows
+  `(first model from /v1/models)` rather than updating with the resolved id after the first
+  send. The alias string is used verbatim (for a comma-separated llama.cpp alias list the
+  first entry is used). The sidebar shows only the parameters declared by the runtime
+  backend (llama.cpp six; Fermion `temperature`, `top_p`, `max_tokens`).
 * **Estimated decode speed** counts every non-empty streamed text delta as one token and
   divides by the time between the first and the last token (TTFT excluded). It needs at least
   two deltas and a non-zero window, so a response delivered as a single chunk (or stopped

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use llamanager_core::adapter::{AdapterRegistry, OptionKind, OptionSchema};
+use llamanager_core::adapter::{Adapter, AdapterRegistry, OptionKind, OptionSchema};
 use llamanager_core::chat::{ChatMessage, SpeedSource};
 use llamanager_core::discovery::{PortConflicts, TemporaryProfile};
 use llamanager_core::model::{SystemPrompt, DEFAULT_HOST};
@@ -13,7 +13,7 @@ use llamanager_core::process::{format_uptime, ProcessState, Supervisor};
 use llamanager_core::store::LoadedWorkspace;
 use llamanager_core::LocalBackend;
 
-use crate::draft::{model_note_for, OptionDraft};
+use crate::draft::{model_note_for_backend, OptionDraft};
 use crate::{
     BackendRow, ChatBubble, ExtraArgRow, IssueRow, ModelDirRow, OptionRow, ProfileRow, PromptRow,
 };
@@ -23,10 +23,18 @@ fn s(text: impl Into<String>) -> SharedString {
 }
 
 /// Builds the row model for one option of the schema-driven form.
-pub fn option_row(schema: &[OptionSchema], drafts: &[OptionDraft], index: usize) -> OptionRow {
+pub fn option_row(
+    schema: &[OptionSchema],
+    drafts: &[OptionDraft],
+    index: usize,
+    adapter: Option<&dyn Adapter>,
+) -> OptionRow {
     let opt = &schema[index];
     let draft = &drafts[index];
     let show_group = index == 0 || schema[index - 1].group != opt.group;
+    let presets = adapter.map(|a| a.option_presets(opt.key)).unwrap_or(&[]);
+    let preset_labels: Vec<SharedString> = presets.iter().map(|(l, _)| s(*l)).collect();
+    let preset_values: Vec<SharedString> = presets.iter().map(|(_, v)| s(*v)).collect();
 
     let (value_text, bool_value, enum_index, enum_values) = match &opt.kind {
         OptionKind::Bool => (String::new(), draft.bool_value, -1, Vec::new()),
@@ -82,13 +90,19 @@ pub fn option_row(schema: &[OptionSchema], drafts: &[OptionDraft], index: usize)
         is_set: draft.set,
         default_text: s(default_text),
         error: s(error),
+        preset_labels: ModelRc::new(VecModel::from(preset_labels)),
+        preset_values: ModelRc::new(VecModel::from(preset_values)),
     }
 }
 
 /// Builds all option rows for the form.
-pub fn option_rows(schema: &[OptionSchema], drafts: &[OptionDraft]) -> Vec<OptionRow> {
+pub fn option_rows(
+    schema: &[OptionSchema],
+    drafts: &[OptionDraft],
+    adapter: Option<&dyn Adapter>,
+) -> Vec<OptionRow> {
     (0..schema.len().min(drafts.len()))
-        .map(|i| option_row(schema, drafts, i))
+        .map(|i| option_row(schema, drafts, i, adapter))
         .collect()
 }
 
@@ -147,6 +161,7 @@ pub fn profile_row(
     profile: &llamanager_core::Profile,
     workspace: &LoadedWorkspace,
     supervisor: &Supervisor,
+    registry: &AdapterRegistry,
 ) -> ProfileRow {
     let mut warnings: Vec<String> = Vec::new();
     let status = supervisor.status(&profile.id);
@@ -174,7 +189,9 @@ pub fn profile_row(
             format!("no backend · {host}:{port}")
         }
     };
-    let (note, level) = model_note_for(&profile.model, workspace);
+    let backend_ref = workspace.backend(&profile.backend);
+    let (note, level) =
+        model_note_for_backend(&profile.model, backend_ref, workspace, registry, &profile.extra_args);
     if level != "none" {
         warnings.push(note);
     }
@@ -300,12 +317,13 @@ pub fn profile_rows(
     supervisor: &Supervisor,
     temps: &[TemporaryProfile],
     conflicts: &PortConflicts,
+    registry: &AdapterRegistry,
 ) -> Vec<ProfileRow> {
     let mut rows: Vec<ProfileRow> = workspace
         .profiles
         .iter()
         .map(|profile| {
-            let mut row = profile_row(profile, workspace, supervisor);
+            let mut row = profile_row(profile, workspace, supervisor, registry);
             if conflicts.saved_ids.contains(&profile.id) {
                 let users: Vec<String> = temps
                     .iter()
@@ -355,14 +373,23 @@ pub fn backend_rows(workspace: &LoadedWorkspace, registry: &AdapterRegistry) -> 
                 .get(&backend.adapter)
                 .map(|a| a.label())
                 .unwrap_or_else(|| backend.adapter.clone());
-            let directory = llamanager_core::model::resolve_path(&workspace.root, &backend.directory);
+            let directory = if backend.directory.as_os_str().is_empty() {
+                "(PATH)".to_string()
+            } else {
+                llamanager_core::model::resolve_path(&workspace.root, &backend.directory)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let warning_text = health.version_warning.clone().unwrap_or_default();
             BackendRow {
                 id: s(backend.id.clone()),
                 name: s(backend.name.clone()),
                 adapter: s(adapter_label),
-                directory: s(directory.to_string_lossy().into_owned()),
+                directory: s(directory),
                 ok: health.is_ok(),
                 status: s(health.error.unwrap_or_default()),
+                warning: !warning_text.is_empty(),
+                warning_text: s(warning_text),
             }
         })
         .collect()
@@ -508,7 +535,34 @@ pub fn chat_bubbles(messages: &[ChatMessage]) -> Vec<ChatBubble> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use llamanager_core::adapter::{FermionAdapter, LlamaCppAdapter};
     use llamanager_core::chat::{ChatMessage, ResponseStats, Role};
+    use slint::Model;
+
+    #[test]
+    fn fermion_ctx_option_row_exposes_presets() {
+        let schema = FermionAdapter.option_schema();
+        let drafts: Vec<OptionDraft> = schema.iter().map(OptionDraft::default_for).collect();
+        let ctx = schema.iter().position(|s| s.key == "ctx").unwrap();
+        let row = option_row(schema, &drafts, ctx, Some(&FermionAdapter));
+        assert_eq!(row.key, "ctx");
+        let labels: Vec<String> = (0..row.preset_labels.row_count())
+            .map(|i| row.preset_labels.row_data(i).unwrap().to_string())
+            .collect();
+        let values: Vec<String> = (0..row.preset_values.row_count())
+            .map(|i| row.preset_values.row_data(i).unwrap().to_string())
+            .collect();
+        assert_eq!(labels, vec!["32K", "65K", "131K"]);
+        assert_eq!(values, vec!["32768", "65536", "131072"]);
+        let kv = schema.iter().position(|s| s.key == "kv").unwrap();
+        let row = option_row(schema, &drafts, kv, Some(&FermionAdapter));
+        assert_eq!(row.preset_labels.row_count(), 0);
+        // llama.cpp rows have no presets.
+        let llama_schema = LlamaCppAdapter.option_schema();
+        let llama_drafts: Vec<OptionDraft> = llama_schema.iter().map(OptionDraft::default_for).collect();
+        let row = option_row(llama_schema, &llama_drafts, 0, Some(&LlamaCppAdapter));
+        assert_eq!(row.preset_labels.row_count(), 0);
+    }
 
     #[test]
     fn prompt_preview_collapses_whitespace_and_truncates() {

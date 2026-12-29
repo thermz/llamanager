@@ -420,7 +420,7 @@ fn spawn_external_llama(profile: &Profile, ws: &LoadedWorkspace) -> std::process
 fn exe_parent(ws: &LoadedWorkspace, backend_id: &str) -> PathBuf {
     let backend = ws.backend(backend_id).expect("backend");
     let exe = LlamaCppAdapter
-        .resolve_executable(&llamanager_core::model::resolve_path(&ws.root, &backend.directory))
+        .resolve_executable(Some(&llamanager_core::model::resolve_path(&ws.root, &backend.directory)))
         .expect("resolve executable");
     exe.parent().expect("exe parent").to_path_buf()
 }
@@ -959,6 +959,7 @@ fn real_llama_server_streaming_chat_with_core_client() {
             llamanager_core::chat::ApiMessage::user("Say hello."),
         ],
         params: params.clone(),
+        supported_params: llamanager_core::adapter::LLAMA_CHAT_PARAMS.to_vec(),
     };
     let cancel = llamanager_core::chat::CancelHandle::new();
     let stream = llamanager_core::chat::ChatStream::spawn(chat_request.clone());

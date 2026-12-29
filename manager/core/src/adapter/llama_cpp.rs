@@ -20,11 +20,14 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 /// Default port of `llama-server` v1.1.1-dev when `--port` is omitted (`--help`: default 9931).
 pub const DEFAULT_PORT: u16 = 9931;
 
-/// Stable adapter id.
-pub const ADAPTER_ID: &str = "llama.cpp@v1.1.1-dev";
+/// Stable runtime backend id (D2: version-independent).
+pub const ADAPTER_ID: &str = "llama.cpp";
+/// Legacy adapter id accepted as an alias of [`ADAPTER_ID`] without forced migration.
+pub const LEGACY_ADAPTER_ID: &str = "llama.cpp@v1.1.1-dev";
 /// Engine name.
 pub const ENGINE: &str = "llama.cpp";
-/// Engine version this adapter is coupled to (matches the lab build `1.1.1-dev`, commit e1d0e16).
+/// Guaranteed Compatibility Version (VCG) this adapter is coupled to (matches the lab build
+/// `1.1.1-dev`, commit e1d0e16).
 pub const VERSION: &str = "v1.1.1-dev";
 
 /// Readiness probe (SPEC §7): `GET /health`, `200` = ready, connection refused / any other
@@ -605,58 +608,29 @@ impl Adapter for LlamaCppAdapter {
         VERSION
     }
 
+    fn legacy_ids(&self) -> &'static [&'static str] {
+        &[LEGACY_ADAPTER_ID]
+    }
+
     fn executable_name(&self) -> &'static str {
         Self::executable_file_name()
     }
 
-    fn resolve_executable(&self, backend_dir: &Path) -> Result<PathBuf, ExecutableError> {
-        let dir_meta = match fs::metadata(backend_dir) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(ExecutableError::DirectoryMissing(backend_dir.to_path_buf()));
-            }
-            Err(e) => {
-                return Err(ExecutableError::Io {
-                    path: backend_dir.to_path_buf(),
-                    message: e.to_string(),
-                });
-            }
-        };
-        if !dir_meta.is_dir() {
-            return Err(ExecutableError::NotADirectory(backend_dir.to_path_buf()));
-        }
+    fn resolve_executable(&self, backend_dir: Option<&Path>) -> Result<PathBuf, ExecutableError> {
+        super::resolve_executable_in(self.executable_name(), backend_dir)
+    }
 
-        let exe_name = self.executable_name();
-        let candidate = backend_dir.join(exe_name);
-        let exe_meta = match fs::metadata(&candidate) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(ExecutableError::ExecutableNotFound {
-                    directory: backend_dir.to_path_buf(),
-                    executable: exe_name.to_string(),
-                });
-            }
-            Err(e) => {
-                return Err(ExecutableError::Io {
-                    path: candidate,
-                    message: e.to_string(),
-                });
-            }
-        };
-        if !exe_meta.is_file() {
-            return Err(ExecutableError::ExecutableNotFound {
-                directory: backend_dir.to_path_buf(),
-                executable: exe_name.to_string(),
-            });
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if exe_meta.permissions().mode() & 0o111 == 0 {
-                return Err(ExecutableError::NotExecutable(candidate));
-            }
-        }
-        Ok(candidate)
+    fn detected_version(&self, executable: &Path) -> Option<String> {
+        let output = super::probe_version_output(executable, "--version")?;
+        super::extract_version(&output)
+    }
+
+    fn model_source_kind(&self) -> super::ModelSourceKind {
+        super::ModelSourceKind::GgufFile
+    }
+
+    fn supported_chat_params(&self) -> &'static [&'static str] {
+        super::LLAMA_CHAT_PARAMS
     }
 
     fn option_schema(&self) -> &'static [OptionSchema] {
@@ -671,7 +645,7 @@ impl Adapter for LlamaCppAdapter {
     ) -> Vec<ValidationIssue> {
         let mut issues = self.validate_options(&profile.options);
 
-        if backend.adapter != self.id() {
+        if !self.accepts_id(&backend.adapter) {
             issues.push(ValidationIssue::error(
                 "backend",
                 format!(
@@ -746,8 +720,9 @@ impl Adapter for LlamaCppAdapter {
             }
         }
 
+        let dir = super::resolve_optional_directory(workspace_root, &backend.directory);
         let program = self
-            .resolve_executable(&resolve_path(workspace_root, &backend.directory))
+            .resolve_executable(dir.as_deref())
             .map_err(CommandError::Executable)?;
 
         let mut args: Vec<String> = Vec::new();
@@ -846,8 +821,12 @@ mod tests {
     #[test]
     fn identity_and_label() {
         let a = LlamaCppAdapter;
-        assert_eq!(a.id(), "llama.cpp@v1.1.1-dev");
+        assert_eq!(a.id(), "llama.cpp");
+        assert_eq!(a.version(), "v1.1.1-dev");
         assert_eq!(a.label(), "llama.cpp (v1.1.1-dev)");
+        assert!(a.accepts_id("llama.cpp"));
+        assert!(a.accepts_id("llama.cpp@v1.1.1-dev"));
+        assert!(!a.accepts_id("llama.cpp@v9"));
         assert_eq!(a.executable_name(), LlamaCppAdapter::executable_file_name());
     }
 
@@ -893,15 +872,15 @@ mod tests {
 
         let missing = dir.path().join("nope");
         assert!(matches!(
-            a.resolve_executable(&missing),
+            a.resolve_executable(Some(&missing)),
             Err(ExecutableError::DirectoryMissing(_))
         ));
 
         let file = dir.path().join("file.txt");
         fs::write(&file, "x").unwrap();
-        assert!(matches!(a.resolve_executable(&file), Err(ExecutableError::NotADirectory(_))));
+        assert!(matches!(a.resolve_executable(Some(&file)), Err(ExecutableError::NotADirectory(_))));
 
-        let err = a.resolve_executable(dir.path()).unwrap_err();
+        let err = a.resolve_executable(Some(dir.path())).unwrap_err();
         match &err {
             ExecutableError::ExecutableNotFound { executable, .. } => {
                 assert_eq!(executable, LlamaCppAdapter::executable_file_name());
@@ -920,9 +899,9 @@ mod tests {
         let exe = dir.path().join(LlamaCppAdapter::executable_file_name());
         fs::write(&exe, "binary").unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(a.resolve_executable(dir.path()), Err(ExecutableError::NotExecutable(exe.clone())));
+        assert_eq!(a.resolve_executable(Some(dir.path())), Err(ExecutableError::NotExecutable(exe.clone())));
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(a.resolve_executable(dir.path()), Ok(exe));
+        assert_eq!(a.resolve_executable(Some(dir.path())), Ok(exe));
     }
 
     #[test]

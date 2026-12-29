@@ -213,6 +213,23 @@ component OptionRowView inherits Rectangle {
                         font-size: Theme.font-small;
                         wrap: word-wrap;
                     }
+
+                if root.entry.preset-labels.length > 0: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Presets:";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-tiny;
+                        vertical-alignment: center;
+                    }
+                    for p[i] in root.entry.preset-labels: AppButton {
+                        label: p;
+                        small: true;
+                        ghost: true;
+                        accessible-name: "Preset " + root.entry.key + " = " + p;
+                        clicked => { Actions.option-preset-selected(root.option-index, root.entry.preset-values[i]); }
+                    }
+                }
             }
         }
     }
@@ -433,6 +450,32 @@ export component ProfileEditor inherits Rectangle {
                 }
             }
 
+            if App.runtime-metrics-visible: VerticalLayout {
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-bottom: 8px;
+                Text {
+                    text: App.runtime-metrics-line;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-tiny;
+                    font-family: Theme.font-mono;
+                    wrap: word-wrap;
+                    accessible-label: "Runtime metrics: " + App.runtime-metrics-line;
+                }
+            }
+
+            if App.runtime-compat-warning != "": VerticalLayout {
+                padding-left: 26px;
+                padding-right: 26px;
+                padding-bottom: 8px;
+                Text {
+                    text: "⚠ " + App.runtime-compat-warning;
+                    color: Theme.warning;
+                    font-size: Theme.font-small;
+                    wrap: word-wrap;
+                }
+            }
+
             if App.runtime-error != "": VerticalLayout {
                 padding-left: 26px;
                 padding-right: 26px;
@@ -522,7 +565,11 @@ export component ProfileEditor inherits Rectangle {
                         spacing: 6px;
                         HorizontalLayout {
                             spacing: 8px;
-                            FieldLabel { text: "Model (.gguf)"; horizontal-stretch: 1; vertical-alignment: center; }
+                            FieldLabel {
+                                text: App.draft-model-kind == "fermion" ? "Model (Fermion)" : "Model (.gguf)";
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
                             AppButton {
                                 label: "Browse…";
                                 icon: @image-url("icons/folder.svg");
@@ -532,7 +579,7 @@ export component ProfileEditor inherits Rectangle {
                         }
                         TextField {
                             text <=> App.draft-model;
-                            placeholder: "/path/to/model.gguf";
+                            placeholder: App.draft-model-kind == "fermion" ? "neutrino-2 or /path/to/local/model" : "/path/to/model.gguf";
                             accessible-name: "Model path";
                             invalid: App.error-model != "";
                             monospace: true;
@@ -547,7 +594,10 @@ export component ProfileEditor inherits Rectangle {
                         }
                         HorizontalLayout {
                             spacing: 10px;
-                            FieldLabel { text: "Quick list"; vertical-alignment: center; }
+                            FieldLabel {
+                                text: App.draft-model-kind == "fermion" ? "Downloaded models" : "Quick list";
+                                vertical-alignment: center;
+                            }
                             ComboBox {
                                 model: App.model-quick-labels;
                                 current-index <=> App.model-quick-index;
@@ -601,7 +651,7 @@ export component ProfileEditor inherits Rectangle {
                         spacing: 8px;
                         SectionTitle { text: "Common options"; horizontal-stretch: 1; }
                         Pill {
-                            label: "llama.cpp schema";
+                            label: App.draft-schema-label;
                             fg: Theme.text-muted;
                             bg: Theme.neutral-pill-bg;
                         }
@@ -619,7 +669,7 @@ export component ProfileEditor inherits Rectangle {
                 Card {
                     gap: 10px;
                     SectionTitle { text: "Extra arguments"; }
-                    FieldHint { text: "Appended verbatim to the generated command after the common options, in this order. Use them for flags not covered by the schema above (e.g. --cache-type-k q8_0)."; }
+                    FieldHint { text: "Appended verbatim to the generated command after the common options, in this order. Use them for flags not covered by the schema above (e.g. --cache-type-k q8_0 for llama.cpp, --draft or --backend for Fermion)."; }
                     if App.extra-args.length == 0: Text {
                         text: "No extra arguments.";
                         color: Theme.text-faint;
