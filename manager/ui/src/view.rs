@@ -174,11 +174,15 @@ pub fn profile_row(
     let backend_label = match workspace.backend(&profile.backend) {
         Some(backend) => {
             if let Some(health) = workspace.health(&backend.id) {
-                if !health.is_ok() {
+                if let Some(err) = &health.error {
                     warnings.push(format!(
-                        "Local Backend \"{}\" is not usable: {}",
-                        backend.name,
-                        health.error.clone().unwrap_or_default()
+                        "Local Backend \"{}\" is not usable: {err}",
+                        backend.name
+                    ));
+                } else if let Some(warn) = &health.path_warning {
+                    warnings.push(format!(
+                        "Local Backend \"{}\": {warn} — configure a directory in Settings → Local Backends.",
+                        backend.name
                     ));
                 }
             }
@@ -380,13 +384,20 @@ pub fn backend_rows(workspace: &LoadedWorkspace, registry: &AdapterRegistry) -> 
                     .to_string_lossy()
                     .into_owned()
             };
-            let warning_text = health.version_warning.clone().unwrap_or_default();
+            let mut warning_parts: Vec<String> = Vec::new();
+            if let Some(warn) = &health.path_warning {
+                warning_parts.push(warn.clone());
+            }
+            if let Some(warn) = &health.version_warning {
+                warning_parts.push(warn.clone());
+            }
+            let warning_text = warning_parts.join("\n");
             BackendRow {
                 id: s(backend.id.clone()),
                 name: s(backend.name.clone()),
                 adapter: s(adapter_label),
                 directory: s(directory),
-                ok: health.is_ok(),
+                ok: health.error.is_none() && health.path_warning.is_none(),
                 status: s(health.error.unwrap_or_default()),
                 warning: !warning_text.is_empty(),
                 warning_text: s(warning_text),

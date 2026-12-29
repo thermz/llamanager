@@ -456,20 +456,36 @@ fn ui_full_configuration_flow() {
     click(&ui, "Save Changes");
     assert!(!h.app().get_backend_editor_open());
     assert_eq!(h.app().get_backends().row_data(0).unwrap().name, "Lab llama.cpp");
-    // An empty directory falls back to PATH; when llama-server is not on PATH the save is
-    // rejected with a clear error and leaves the saved backend untouched.
+    // An empty directory falls back to PATH. When llama-server is not on PATH and no direct
+    // path is configured, this is a yellow non-blocking warning: saving is allowed.
     click(&ui, "Edit");
     type_into(&ui, "Backend directory", "");
+    assert!(h.app().get_backend_check_warning(), "{}", h.app().get_backend_check());
+    assert!(!h.app().get_backend_check_ok());
+    assert!(h.app().get_backend_check().contains("not found on PATH"), "{}", h.app().get_backend_check());
     click(&ui, "Save Changes");
-    assert!(h.app().get_backend_editor_open());
-    assert!(
-        h.app().get_backend_editor_error().contains("not found on PATH")
-            || h.app().get_backend_editor_error().contains("llama-server"),
-        "{}",
-        h.app().get_backend_editor_error()
-    );
-    click(&ui, "Cancel");
-    assert!(!h.app().get_backend_editor_open());
+    assert!(!h.app().get_backend_editor_open(), "error: {}", h.app().get_backend_editor_error());
+    {
+        let row = h.app().get_backends().row_data(0).unwrap();
+        assert_eq!(row.directory, "(PATH)");
+        assert!(!row.ok);
+        assert!(row.warning);
+        assert!(row.warning_text.contains("not found on PATH"), "{}", row.warning_text);
+        assert_eq!(row.status, "", "PATH fallback warning must not be a red error");
+    }
+    // Configuring a direct path removes the warning.
+    click(&ui, "Edit");
+    type_into(&ui, "Backend directory", &lab.join("llama.cpp/bin").to_string_lossy());
+    assert!(h.app().get_backend_check_ok());
+    assert!(!h.app().get_backend_check_warning());
+    click(&ui, "Save Changes");
+    assert!(!h.app().get_backend_editor_open(), "error: {}", h.app().get_backend_editor_error());
+    {
+        let row = h.app().get_backends().row_data(0).unwrap();
+        assert_eq!(row.directory, lab.join("llama.cpp/bin").to_string_lossy().as_ref());
+        assert!(row.ok);
+        assert!(!row.warning);
+    }
 
     // Delete the backend: confirmation dialog, then cancel keeps it.
     click(&ui, "Delete Local Backend");

@@ -91,11 +91,16 @@ impl fmt::Display for ConfigIssue {
 }
 
 /// Health of a Local Backend: whether its runtime executable currently resolves, plus
-/// non-blocking version/VCG information.
+/// non-blocking warnings (PATH fallback not found, version/VCG).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackendHealth {
     pub executable: Option<PathBuf>,
+    /// Blocking executable error (a configured directory is missing the executable, or the
+    /// directory itself is invalid).
     pub error: Option<String>,
+    /// Non-blocking warning when no direct directory is configured and the executable is not
+    /// found on PATH. The backend can be saved; it cannot start until resolved.
+    pub path_warning: Option<String>,
     /// Detected runtime version (normalized with leading `v`), when determinable.
     pub version: Option<String>,
     /// Non-blocking VCG compatibility warning, when applicable.
@@ -104,12 +109,13 @@ pub struct BackendHealth {
 
 impl BackendHealth {
     pub fn is_ok(&self) -> bool {
-        self.error.is_none()
+        self.error.is_none() && self.path_warning.is_none()
     }
 
     /// Resolves the executable using the adapter registered for the backend (directory when
     /// provided, otherwise PATH) and probes the runtime version against the VCG.
     pub fn check(adapter: &dyn Adapter, workspace_root: &Path, backend: &LocalBackend) -> Self {
+        let has_direct_directory = !backend.directory.as_os_str().is_empty();
         match crate::adapter::resolve_backend_executable(adapter, workspace_root, backend) {
             Ok(exe) => {
                 let status = adapter.version_status(&exe);
@@ -119,14 +125,31 @@ impl BackendHealth {
                     crate::adapter::VersionStatus::Unknown { .. } => None,
                 };
                 let version_warning = adapter.version_warning_for_status(&status);
-                Self { executable: Some(exe), error: None, version, version_warning }
+                Self {
+                    executable: Some(exe),
+                    error: None,
+                    path_warning: None,
+                    version,
+                    version_warning,
+                }
             }
-            Err(e) => Self {
-                executable: None,
-                error: Some(e.to_string()),
-                version: None,
-                version_warning: None,
-            },
+            Err(e) => {
+                // When no direct path is configured in the app, a missing PATH executable is
+                // a non-blocking warning: the backend may still be saved and edited. A broken
+                // explicitly configured directory remains a blocking error.
+                let (error, path_warning) = if has_direct_directory {
+                    (Some(e.to_string()), None)
+                } else {
+                    (None, Some(e.to_string()))
+                };
+                Self {
+                    executable: None,
+                    error,
+                    path_warning,
+                    version: None,
+                    version_warning: None,
+                }
+            }
         }
     }
 }
@@ -168,6 +191,7 @@ impl LoadedWorkspace {
         self.backend_health.get(backend_id).cloned().unwrap_or(BackendHealth {
             executable: None,
             error: Some("Local Backend not found.".to_string()),
+            path_warning: None,
             version: None,
             version_warning: None,
         })
@@ -625,7 +649,20 @@ pub fn validate_backend(
             if let Err(e) =
                 crate::adapter::resolve_backend_executable(adapter, workspace_root, backend)
             {
-                issues.push(ValidationIssue::error("directory", e.to_string()));
+                if backend.directory.as_os_str().is_empty()
+                    && matches!(e, crate::adapter::ExecutableError::NotFoundOnPath { .. })
+                {
+                    // No direct path configured in the app: falling back to PATH and not
+                    // finding the executable is a non-blocking yellow warning, not an error.
+                    issues.push(ValidationIssue::warning(
+                        "directory",
+                        format!(
+                            "{e}. You can still save the Local Backend, but it cannot start until the executable is available on PATH or a directory is configured."
+                        ),
+                    ));
+                } else {
+                    issues.push(ValidationIssue::error("directory", e.to_string()));
+                }
             }
         }
     }

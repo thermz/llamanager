@@ -1870,6 +1870,8 @@ impl Controller {
             Some(health) => {
                 if let Some(err) = &health.error {
                     format!("{err} — fix it in Settings → Local Backends.")
+                } else if let Some(warn) = &health.path_warning {
+                    format!("{warn} — configure a directory in Settings → Local Backends.")
                 } else {
                     health.version_warning.clone().unwrap_or_default()
                 }
@@ -2828,22 +2830,34 @@ impl Controller {
 
     fn update_backend_editor_check(&self) {
         let (Some(ws), Some(editor)) = (&self.workspace, &self.backend_editor) else { return };
-        let (text, ok) = match check_executable(editor, ws, &self.registry) {
+        let directory_empty = editor.directory.trim().is_empty();
+        let (text, ok, warning) = match check_executable(editor, ws, &self.registry) {
             Ok(Some(exe)) => {
                 let mut text = format!("Executable found: {exe}");
+                let mut warning = false;
                 if let Some(adapter) = self.registry.get(&editor.adapter_id) {
-                    if let Some(warning) = adapter.version_warning(Path::new(&exe)) {
-                        text.push_str(&format!("\n⚠ {warning}"));
+                    if let Some(warn) = adapter.version_warning(Path::new(&exe)) {
+                        text.push_str(&format!("\n⚠ {warn}"));
+                        warning = true;
                     }
                 }
-                (text, true)
+                (text, true, warning)
             }
-            Ok(None) => (String::new(), false),
-            Err(message) => (message, false),
+            Ok(None) => (String::new(), false, false),
+            Err(message) => {
+                // No direct path configured in the app + missing from PATH: non-blocking
+                // yellow warning (saving is allowed). A direct path that fails stays red.
+                if directory_empty {
+                    (message, false, true)
+                } else {
+                    (message, false, false)
+                }
+            }
         };
         let app = self.ui.global::<App>();
         app.set_backend_check(text.into());
         app.set_backend_check_ok(ok);
+        app.set_backend_check_warning(warning);
     }
 
     fn on_backend_name_edited(&mut self, text: String) {

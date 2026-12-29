@@ -450,6 +450,11 @@ pub fn validate_draft(
                         "backend",
                         format!("{} — fix it in Settings.", err),
                     ));
+                } else if let Some(warn) = &health.path_warning {
+                    issues.push(ValidationIssue::warning(
+                        "backend",
+                        format!("{warn} — configure a directory in Settings → Local Backends."),
+                    ));
                 }
             }
         }

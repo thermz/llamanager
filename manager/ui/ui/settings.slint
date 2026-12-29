@@ -48,7 +48,9 @@ component BackendRowView {
                     width: 8px;
                     height: 8px;
                     border-radius: 4px;
-                    background: root.backend.ok ? Theme.success : Theme.danger;
+                    background: root.backend.ok
+                        ? Theme.success
+                        : (root.backend.warning ? Theme.warning : Theme.danger);
                 }
             }
 
@@ -78,7 +80,7 @@ component BackendRowView {
                     font-family: Theme.font-mono;
                     overflow: elide;
                 }
-                if !root.backend.ok: Text {
+                if !root.backend.ok && root.backend.status != "": Text {
                     text: "⚠ " + root.backend.status;
                     color: Theme.danger;
                     font-size: Theme.font-small;
@@ -626,7 +628,9 @@ export component BackendEditorDialog inherits Rectangle {
 
             if App.backend-check != "": Notice {
                 text: App.backend-check;
-                level: App.backend-check-ok ? "success" : "error";
+                level: App.backend-check-warning
+                    ? "warning"
+                    : (App.backend-check-ok ? "success" : "error");
             }
 
             if App.backend-editor-error != "": Notice {
