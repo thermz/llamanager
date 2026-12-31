@@ -38,6 +38,7 @@ pub mod watcher;
 
 pub use adapter::{
     Adapter, AdapterRegistry, FermionAdapter, LaunchSpec, Lifecycle, LlamaCppAdapter,
+    MlxVlmAdapter, ReadinessProbe,
 };
 pub use bootstrap::{default_workspace_proposal, load_bootstrap, save_bootstrap};
 pub use discovery::{

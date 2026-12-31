@@ -4,7 +4,7 @@
 // The conversation is ephemeral: it lives in memory and is cleared when the window closes.
 import { Theme } from "theme.slint";
 import { App, Actions, ChatBubble } from "state.slint";
-import { AppButton, Icon, Notice, Pill, SelectableText, TextArea, TextField } from "widgets.slint";
+import { AppButton, Icon, Notice, Pill, SelectableText, TextArea, TextField, ToggleSwitch } from "widgets.slint";
 import { ScrollView } from "std-widgets.slint";
 
 component SideLabel inherits Text {
@@ -185,10 +185,12 @@ component ParamField inherits VerticalLayout {
     in property <string> label;
     in-out property <string> value;
     in property <string> accessible-name;
+    in property <bool> active: true;
     callback edited(string);
 
     spacing: 3px;
     horizontal-stretch: 1;
+    opacity: root.active ? 1.0 : 0.45;
 
     Text {
         text: root.label;
@@ -198,6 +200,7 @@ component ParamField inherits VerticalLayout {
     }
     TextField {
         text <=> root.value;
+        active: root.active;
         accessible-name: root.accessible-name;
         monospace: true;
         font-size: Theme.font-small;
@@ -462,11 +465,52 @@ export component ChatWindow inherits Window {
                                     accessible-name: "Parameter repeat_penalty";
                                     edited(t) => { Actions.chat-param-edited("repeat_penalty", t); }
                                 }
+                                if App.chat-show-repetition-penalty: ParamField {
+                                    label: "Repetition penalty";
+                                    value <=> App.chat-param-repetition-penalty;
+                                    accessible-name: "Parameter repetition_penalty";
+                                    edited(t) => { Actions.chat-param-edited("repetition_penalty", t); }
+                                }
                                 ParamField {
                                     label: "Max tokens";
                                     value <=> App.chat-param-max-tokens;
                                     accessible-name: "Parameter max_tokens";
                                     edited(t) => { Actions.chat-param-edited("max_tokens", t); }
+                                }
+                            }
+
+                            if App.chat-show-thinking-controls: VerticalLayout {
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        spacing: 1px;
+                                        horizontal-stretch: 1;
+                                        Text {
+                                            text: "Thinking";
+                                            color: Theme.text-faint;
+                                            font-size: Theme.font-tiny;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: App.chat-param-enable-thinking ? "Enabled for this chat" : "Disabled: answer directly";
+                                            color: Theme.text-muted;
+                                            font-size: Theme.font-tiny;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    ToggleSwitch {
+                                        checked: App.chat-param-enable-thinking;
+                                        accessible-name: "Parameter enable_thinking";
+                                        toggled(value) => { Actions.chat-thinking-toggled(value); }
+                                    }
+                                }
+                                ParamField {
+                                    label: "Thinking budget";
+                                    value <=> App.chat-param-thinking-budget;
+                                    accessible-name: "Parameter thinking_budget";
+                                    active: App.chat-param-enable-thinking;
+                                    edited(t) => { Actions.chat-param-edited("thinking_budget", t); }
                                 }
                             }
 

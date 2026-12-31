@@ -135,7 +135,7 @@ export global App {
     in-out property <int> backend-index: -1;
     in-out property <bool> has-backends: false;
     in-out property <string> draft-model: "";
-    /// Model source kind of the selected backend adapter: "gguf" | "fermion".
+    /// Model source kind of the selected backend adapter: "gguf" | "fermion" | "mlx".
     in-out property <string> draft-model-kind: "gguf";
     /// Label of the selected runtime schema (e.g. "llama.cpp schema", "Fermion schema").
     in-out property <string> draft-schema-label: "llama.cpp schema";
@@ -259,13 +259,18 @@ export global App {
     in-out property <string> chat-param-top-k: "";
     in-out property <string> chat-param-min-p: "";
     in-out property <string> chat-param-repeat-penalty: "";
+    in-out property <string> chat-param-repetition-penalty: "";
+    in-out property <string> chat-param-thinking-budget: "";
+    in-out property <bool> chat-param-enable-thinking: false;
     in-out property <string> chat-param-max-tokens: "";
     in-out property <string> chat-params-error: "";
     in-out property <string> chat-params-defaults-note: "";
-    /// Runtime-declared chat parameter visibility (Fermion hides the llama-only three).
+    /// Runtime-declared chat parameter visibility.
     in-out property <bool> chat-show-top-k: true;
     in-out property <bool> chat-show-min-p: true;
     in-out property <bool> chat-show-repeat-penalty: true;
+    in-out property <bool> chat-show-repetition-penalty: false;
+    in-out property <bool> chat-show-thinking-controls: false;
     in-out property <[ChatBubble]> chat-messages;
     in-out property <string> chat-input: "";
     in-out property <bool> chat-streaming: false;
@@ -386,6 +391,7 @@ export global Actions {
     callback chat-tag-filter-selected(string);
     callback chat-import-prompt(string);
     callback chat-param-edited(string, string);
+    callback chat-thinking-toggled(bool);
     callback chat-reset-defaults();
     callback chat-sidebar-resized(length);
     callback chat-tick();

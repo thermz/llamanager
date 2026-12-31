@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::adapter::Lifecycle;
+use crate::adapter::{Lifecycle, ReadinessProbe};
 use crate::http;
 use crate::port;
 
@@ -878,7 +878,20 @@ fn lock_status(shared: &Arc<Mutex<ProcessStatus>>) -> MutexGuard<'_, ProcessStat
 
 fn probe_ready(host: &str, port: u16, lifecycle: &Lifecycle) -> bool {
     let target = port::probe_host(host);
-    matches!(http::get_status(target, port, &lifecycle.health_path, lifecycle.probe_timeout), Ok(200))
+    match &lifecycle.readiness {
+        ReadinessProbe::HttpOk => {
+            matches!(http::get_status(target, port, &lifecycle.health_path, lifecycle.probe_timeout), Ok(200))
+        }
+        ReadinessProbe::JsonFieldTrue(field) => {
+            let Ok((200, body)) = http::get_text(target, port, &lifecycle.health_path, lifecycle.probe_timeout) else {
+                return false;
+            };
+            serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|value| value.get(*field).and_then(serde_json::Value::as_bool))
+                .unwrap_or(false)
+        }
+    }
 }
 
 /// Handles a monitor command. Returns `true` when monitoring must stop (detach).
@@ -1397,6 +1410,7 @@ mod tests {
     fn fast_lifecycle(_port: u16) -> Lifecycle {
         Lifecycle {
             health_path: "/health".to_string(),
+            readiness: ReadinessProbe::HttpOk,
             probe_interval: Duration::from_millis(40),
             probe_timeout: Duration::from_millis(120),
             startup_timeout: Duration::from_secs(5),
@@ -1587,6 +1601,93 @@ mod tests {
         assert_eq!(lc.startup_timeout, Duration::from_secs(120));
         assert_eq!(lc.stop_grace, Duration::from_secs(10));
         assert_eq!(crate::LlamaCppAdapter.lifecycle(), lc);
+    }
+
+    /// HTTP health server for JSON readiness tests: answers 200 with `model_ready:false`
+    /// for the first `not_ready_first` requests, then `model_ready:true`.
+    struct FakeJsonHealth {
+        port: u16,
+        stop: Arc<AtomicBool>,
+        hits: Arc<AtomicUsize>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl FakeJsonHealth {
+        fn start(not_ready_first: usize) -> Self {
+            use std::io::{Read, Write};
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let stop = Arc::new(AtomicBool::new(false));
+            let hits = Arc::new(AtomicUsize::new(0));
+            let stop_thread = Arc::clone(&stop);
+            let hits_thread = Arc::clone(&hits);
+            let thread = thread::spawn(move || {
+                while !stop_thread.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let mut buf = [0u8; 256];
+                            let _ = stream.read(&mut buf);
+                            let n = hits_thread.fetch_add(1, Ordering::SeqCst);
+                            let body = if n < not_ready_first {
+                                r#"{"status":"healthy","model_ready":false}"#
+                            } else {
+                                r#"{"status":"healthy","model_ready":true}"#
+                            };
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self { port, stop, hits, thread: Some(thread) }
+        }
+
+        fn hits(&self) -> usize {
+            self.hits.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for FakeJsonHealth {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.thread.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn json_readiness_waits_for_model_ready_true() {
+        let _net = crate::port::test_net_lock();
+        let health = FakeJsonHealth::start(2);
+        let mut supervisor = Supervisor::new();
+        let lc = Lifecycle {
+            health_path: "/health".to_string(),
+            readiness: ReadinessProbe::JsonFieldTrue("model_ready"),
+            probe_interval: Duration::from_millis(30),
+            probe_timeout: Duration::from_millis(100),
+            startup_timeout: Duration::from_secs(5),
+            stop_grace: Duration::from_secs(2),
+        };
+        let request = sleep_request("mlx", health.port, lc);
+        supervisor.start(request).unwrap();
+        assert!(wait_until(&mut supervisor, "mlx", Duration::from_secs(3), |s| {
+            s.state("mlx") == ProcessState::Running
+        }));
+        assert!(health.hits() >= 3, "harness must wait for model_ready=true (hits: {})", health.hits());
+        supervisor.stop("mlx");
     }
 
     #[cfg(unix)]

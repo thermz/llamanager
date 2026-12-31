@@ -949,6 +949,7 @@ fn real_llama_server_streaming_chat_with_core_client() {
         min_p: None,
         repeat_penalty: None,
         max_tokens: Some(12),
+        ..Default::default()
     };
     let chat_request = llamanager_core::chat::ChatRequest {
         host: "127.0.0.1".to_string(),

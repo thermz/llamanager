@@ -381,7 +381,12 @@ fn ui_full_configuration_flow() {
     assert!(h.app().get_backend_editor_is_new());
     {
         let labels = h.app().get_adapter_labels();
-        assert_eq!(labels.row_count(), 2);
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert_eq!(labels.row_count(), 3);
+            assert_eq!(labels.row_data(2).unwrap(), "MLX-VLM (v0.8.6)");
+        } else {
+            assert_eq!(labels.row_count(), 2);
+        }
         assert_eq!(labels.row_data(0).unwrap(), "llama.cpp (v1.1.1-dev)");
         assert_eq!(labels.row_data(1).unwrap(), "Fermion (v0.3.45)");
     }
@@ -1014,6 +1019,67 @@ fn ui_first_launch_and_saved_workspace_edge_cases() {
 // ---------------------------------------------------------------------------------------
 // D2: process execution — Start / Stop / Restart, uptime, occupied port dialog, external kill
 // ---------------------------------------------------------------------------------------
+
+const FAKE_MLX_PY: &str = r#"#!/usr/bin/env python3
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+if len(sys.argv) >= 3 and sys.argv[1] == "-c":
+    print("0.8.6")
+    sys.exit(0)
+
+args = sys.argv[1:]
+def arg(name, default=None):
+    try:
+        return args[args.index(name) + 1]
+    except ValueError:
+        return default
+
+host = arg("--host", "127.0.0.1")
+port = int(arg("--port", "8080"))
+log_path = os.environ.get("FAKE_MLX_REQUEST_LOG", "")
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def send_body(self, code, body, content_type="application/json"):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_body(200, '{"status":"healthy","model_ready":true}')
+        elif self.path == "/v1/models":
+            self.send_body(200, '{"object":"list","data":[{"id":"models/minicpm5-15b-mlx","object":"model"}]}')
+        else:
+            self.send_body(404, '{}')
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        if log_path:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(raw.decode("utf-8", "replace") + "\n")
+        if self.path == "/v1/chat/completions":
+            chunks = [
+                'data: {"choices":[{"index":0,"delta":{"content":"MLX reply"},"finish_reason":null}]}\n\n',
+                'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}\n\n',
+                'data: [DONE]\n\n',
+            ]
+            self.send_body(200, "".join(chunks), "text/event-stream")
+        else:
+            self.send_body(404, '{}')
+    def log_message(self, fmt, *a):
+        pass
+
+ThreadingHTTPServer.allow_reuse_address = True
+ThreadingHTTPServer.daemon_threads = True
+ThreadingHTTPServer((host, port), Handler).serve_forever()
+"#;
 
 const FAKE_SERVER_PY: &str = r#"import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -3560,5 +3626,277 @@ fn ui_fermion_backend_model_selector_preset_and_version_warning() {
     assert_eq!(saved["backend"], "fermion-0-3-45");
     assert_eq!(saved["model"], "neutrino-2");
     assert_eq!(saved["options"]["ctx"], 131072);
+}
+
+#[test]
+fn ui_mlx_backend_model_selector_preset_and_profile_save() {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let lab = tmp.path().join("lab");
+    let bin = lab.join("mlx-vlm/.venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("python");
+    fs::write(
+        &exe,
+        "#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then echo 0.8.6; exit 0; fi\nexit 0\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let snapshot = lab.join("models/minicpm5-15b-mlx");
+    fs::create_dir_all(&snapshot).unwrap();
+    fs::write(snapshot.join("config.json"), r#"{"model_type":"minicpm5_moe"}"#).unwrap();
+    fs::write(snapshot.join("tokenizer.json"), b"{}").unwrap();
+    fs::write(snapshot.join("tokenizer_config.json"), b"{}").unwrap();
+    fs::write(snapshot.join("model.safetensors"), b"weights").unwrap();
+    fs::create_dir_all(lab.join("backends")).unwrap();
+    fs::create_dir_all(lab.join("profiles")).unwrap();
+    fs::create_dir_all(lab.join("system-prompts")).unwrap();
+    fs::write(
+        lab.join("backends/mlx-vlm.json"),
+        serde_json::json!({
+            "schema_version": 1,
+            "id": "mlx-vlm",
+            "name": "MLX-VLM (v0.8.6)",
+            "adapter": "mlx-vlm",
+            "directory": "mlx-vlm/.venv/bin"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let config_dir = tmp.path().join("config");
+    let h = Harness::start(&config_dir, Some(&lab));
+    let ui = Rc::clone(&h.ui);
+    click(&ui, "Use This Workspace");
+    assert!(!h.app().get_show_chooser());
+    {
+        let app = h.app();
+        let backends = app.get_backends();
+        assert_eq!(backends.row_count(), 1);
+        let row = backends.row_data(0).unwrap();
+        assert_eq!(row.adapter, "MLX-VLM (v0.8.6)");
+        assert!(row.ok);
+        assert!(!row.warning);
+    }
+
+    click(&ui, "New Profile");
+    {
+        let app = h.app();
+        assert_eq!(app.get_draft_model_kind(), "mlx");
+        assert!(app.get_draft_schema_label().contains("MLX-VLM"));
+        let labels = app.get_model_quick_labels();
+        let labels: Vec<String> = (0..labels.row_count())
+            .map(|i| labels.row_data(i).unwrap().to_string())
+            .collect();
+        assert!(labels.iter().any(|l| l.contains("minicpm5-15b-mlx")), "MLX snapshot missing: {labels:?}");
+    }
+    type_into(&ui, "Name", "MiniCPM5 MLX UI");
+    type_into(&ui, "Model path", "models/minicpm5-15b-mlx");
+    {
+        let app = h.app();
+        assert_eq!(app.get_error_model(), "");
+        let options = app.get_options();
+        let rows: Vec<_> = (0..options.row_count()).filter_map(|i| options.row_data(i)).collect();
+        let get = |key: &str| rows.iter().find(|o| o.key == key).unwrap_or_else(|| panic!("missing option {key}: {rows:?}"));
+        assert!(get("enable_thinking").bool_value);
+        assert!(get("enable_thinking").is_set);
+        assert_eq!(get("thinking_budget").value_text, "512");
+        assert_eq!(get("max_tokens").value_text, "4096");
+        assert_eq!(get("temperature").value_text, "1.0");
+        assert_eq!(get("top_p").value_text, "0.95");
+        assert_eq!(get("min_p").value_text, "0.0");
+        let preview = app.get_command_preview();
+        assert!(preview.contains("-m mlx_vlm.server"), "{preview}");
+        assert!(preview.contains("--enable-thinking"), "{preview}");
+        assert!(preview.contains("--thinking-budget 512"), "{preview}");
+        assert!(preview.contains("--max-tokens 4096"), "{preview}");
+        assert!(!preview.contains("--temperature"), "chat-only sampling must not be on the command line: {preview}");
+    }
+    click(&ui, "Save Profile");
+    let saved_path = lab.join("profiles/minicpm5-mlx-ui.json");
+    assert!(saved_path.exists(), "saved profile file missing");
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&saved_path).unwrap()).unwrap();
+    assert_eq!(saved["backend"], "mlx-vlm");
+    assert_eq!(saved["model"], "models/minicpm5-15b-mlx");
+    assert_eq!(saved["options"]["enable_thinking"], true);
+    assert_eq!(saved["options"]["thinking_budget"], 512);
+    assert_eq!(saved["options"]["max_tokens"], 4096);
+    assert_eq!(saved["options"]["temperature"], 1.0);
+}
+
+#[test]
+fn ui_mlx_chat_thinking_and_repetition_penalty_overrides() {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return;
+    }
+    if python_for_fake_server().is_none() {
+        eprintln!("skipping MLX chat UI test: python3 is needed for the fake MLX server");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let lab = tmp.path().join("lab");
+    let bin = lab.join("mlx-vlm/.venv/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake_python = bin.join("python");
+    fs::write(&fake_python, FAKE_MLX_PY).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_python, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let snapshot = lab.join("models/minicpm5-15b-mlx");
+    fs::create_dir_all(&snapshot).unwrap();
+    fs::write(snapshot.join("config.json"), r#"{"model_type":"minicpm5_moe"}"#).unwrap();
+    fs::write(snapshot.join("tokenizer.json"), b"{}").unwrap();
+    fs::write(snapshot.join("tokenizer_config.json"), b"{}").unwrap();
+    fs::write(snapshot.join("model.safetensors"), b"weights").unwrap();
+    fs::create_dir_all(lab.join("backends")).unwrap();
+    fs::create_dir_all(lab.join("profiles")).unwrap();
+    fs::create_dir_all(lab.join("system-prompts")).unwrap();
+    fs::write(
+        lab.join("backends/mlx-vlm.json"),
+        serde_json::json!({
+            "schema_version": 1, "id": "mlx-vlm", "name": "MLX-VLM (v0.8.6)",
+            "adapter": "mlx-vlm", "directory": "mlx-vlm/.venv/bin"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let port = free_loopback_port();
+    let profile_path = lab.join("profiles/minicpm5-mlx-chat.json");
+    fs::write(
+        &profile_path,
+        serde_json::json!({
+            "schema_version": 1, "id": "minicpm5-mlx-chat", "name": "MiniCPM5 MLX Chat",
+            "backend": "mlx-vlm", "model": "models/minicpm5-15b-mlx",
+            "host": "127.0.0.1", "port": port,
+            "options": {
+                "enable_thinking": true,
+                "thinking_budget": 512,
+                "max_tokens": 4096,
+                "temperature": 1.0,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.0,
+                "repetition_penalty": 1.05
+            },
+            "extra_args": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let profile_before = fs::read_to_string(&profile_path).unwrap();
+    let req_log = tmp.path().join("mlx-requests.jsonl");
+    let config_dir = tmp.path().join("config");
+    let mut guard = PidGuard::new();
+    let _env_log = EnvGuard::set("FAKE_MLX_REQUEST_LOG", &req_log);
+
+    let h = Harness::start(&config_dir, Some(&lab));
+    let ui = Rc::clone(&h.ui);
+    click(&ui, "Use This Workspace");
+    assert!(!h.app().get_show_chooser());
+    click_nth(&ui, "MiniCPM5 MLX Chat", 0);
+    click(&ui, "Start");
+    assert!(
+        pump_until(std::time::Duration::from_secs(10), || h.app().get_runtime_state() == "running"),
+        "fake MLX server did not become ready: {:?} ({})",
+        h.app().get_runtime_state(),
+        h.app().get_runtime_error()
+    );
+    let pid = runtime_pid(&h.app()).unwrap();
+    guard.track(pid);
+    click(&ui, "Chat");
+    let chat_win = h
+        .ctl
+        .borrow()
+        .chat_window_weak_for_test()
+        .expect("chat window created")
+        .upgrade()
+        .expect("chat window alive");
+    chat_win.window().set_size(slint::LogicalSize::new(1180.0, 860.0));
+    testing::mock_elapsed_time(std::time::Duration::from_millis(80));
+    {
+        let app = h.app();
+        assert!(app.get_chat_show_repetition_penalty());
+        assert!(!app.get_chat_show_repeat_penalty());
+        assert!(app.get_chat_show_thinking_controls());
+        assert_eq!(app.get_chat_param_repetition_penalty(), "1.05");
+        assert!(app.get_chat_param_enable_thinking());
+        assert_eq!(app.get_chat_param_thinking_budget(), "512");
+        assert_eq!(app.get_chat_param_max_tokens(), "4096");
+        let note = app.get_chat_params_defaults_note().to_string();
+        assert!(note.contains("repetition_penalty 1.05"), "{note}");
+        assert!(note.contains("enable_thinking on"), "{note}");
+        assert!(note.contains("thinking_budget 512"), "{note}");
+    }
+
+    // Thinking budget must stay below max_tokens while thinking is enabled.
+    chat_type(&chat_win, "Parameter thinking_budget", "5000");
+    {
+        let app = h.app();
+        let error = app.get_chat_params_error().to_string();
+        assert!(error.contains("Thinking budget") && error.contains("smaller than Max tokens"), "{error}");
+        assert!(app.get_chat_show_thinking_controls());
+    }
+    chat_type(&chat_win, "Parameter thinking_budget", "512");
+    assert_eq!(h.app().get_chat_params_error(), "");
+
+    // Override thinking off + repetition_penalty for this chat session.
+    chat_click(&chat_win, "Parameter enable_thinking");
+    assert!(!h.app().get_chat_param_enable_thinking());
+    chat_type(&chat_win, "Parameter repetition_penalty", "1.1");
+    chat_type(&chat_win, "Chat message", "Ciao MLX");
+    assert!(h.app().get_chat_can_send(), "valid params + input enable Send");
+    chat_click(&chat_win, "Send");
+    assert!(
+        chat_pump_until(std::time::Duration::from_secs(10), || !h.app().get_chat_streaming()),
+        "MLX chat response did not finish: {:?}",
+        h.app().get_chat_error()
+    );
+    let log = read_json_lines(&req_log);
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["repetition_penalty"], 1.1);
+    assert!(log[0].get("repeat_penalty").is_none(), "llama.cpp field must not leak into MLX: {}", log[0]);
+    assert_eq!(log[0]["enable_thinking"], false);
+    assert_eq!(log[0]["thinking_budget"], 512);
+    assert_eq!(log[0]["max_tokens"], 4096);
+
+    // Toggle thinking back on and send again: explicit true override is sent.
+    chat_click(&chat_win, "Parameter enable_thinking");
+    assert!(h.app().get_chat_param_enable_thinking());
+    chat_type(&chat_win, "Chat message", "Secondo messaggio");
+    chat_click(&chat_win, "Send");
+    assert!(
+        chat_pump_until(std::time::Duration::from_secs(10), || !h.app().get_chat_streaming()),
+        "second MLX chat response did not finish: {:?}",
+        h.app().get_chat_error()
+    );
+    let log = read_json_lines(&req_log);
+    assert_eq!(log.len(), 2);
+    assert_eq!(log[1]["enable_thinking"], true);
+    assert_eq!(log[1]["repetition_penalty"], 1.1);
+    assert_eq!(fs::read_to_string(&profile_path).unwrap(), profile_before, "chat overrides never modify the profile JSON");
+
+    // Reset defaults restores profile values.
+    chat_click(&chat_win, "Reset defaults");
+    {
+        let app = h.app();
+        assert_eq!(app.get_chat_param_repetition_penalty(), "1.05");
+        assert!(app.get_chat_param_enable_thinking());
+        assert_eq!(app.get_chat_param_thinking_budget(), "512");
+        assert_eq!(app.get_chat_params_error(), "");
+    }
+
+    chat_click(&chat_win, "Close chat");
+    click(&ui, "Stop");
+    assert!(pump_until(std::time::Duration::from_secs(10), || h.app().get_runtime_state() == "stopped"));
+    assert!(wait_pid_gone(pid, std::time::Duration::from_secs(3)));
+    guard.pids.clear();
+    assert!(wait_port_released(port, std::time::Duration::from_secs(5)));
 }
 

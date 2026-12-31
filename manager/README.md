@@ -4,15 +4,26 @@ Desktop app (Rust + [Slint](https://slint.dev/), native, no webview) to view, co
 local language models. Specifications: [SPEC.md](SPEC.md), runtime-backend delta
 [SPEC-D2.md](SPEC-D2.md), plan: [PLAN.md](PLAN.md).
 
-**Status: D4 + runtime-backend delta (SPEC-D2) complete** — the runtime layer now supports
-two compiled-in runtime backends:
+**Status: D4 + runtime-backend delta (SPEC-D2) + MLX-VLM backend complete** — the runtime
+layer now supports three compiled-in runtime backends:
 
-* **Generic RuntimeBackend contract** — stable runtime ids `llama.cpp` and `fermion`, a
-  Guaranteed Compatibility Version (VCG: `v1.1.1-dev` / `v0.3.45`) reported with a small
-  non-blocking ⚠️ warning in **Local Backends** and the profile runtime bar on mismatch,
-  optional Local Backend directory with `PATH` fallback, legacy `llama.cpp@v1.1.1-dev`
-  backend files accepted without forced migration, runtime-declared chat parameters and
-  process-identity hook.
+* **Generic RuntimeBackend contract** — stable runtime ids `llama.cpp`, `fermion` and
+  `mlx-vlm`, a Guaranteed Compatibility Version (VCG: `v1.1.1-dev` / `v0.3.45` / `v0.8.6`)
+  reported with a small non-blocking ⚠️ warning in **Local Backends** and the profile runtime
+  bar on mismatch, optional Local Backend directory with `PATH` fallback, legacy
+  `llama.cpp@v1.1.1-dev` backend files accepted without forced migration, runtime-declared
+  chat parameters and process-identity hook.
+* **MLX-VLM v0.8.6 (macOS Apple Silicon only)** — Local Backend directory pointing to a Python
+  venv's `bin` folder (`python -m mlx_vlm.server`), LM Studio-style OpenAI chat with
+  `temperature`/`top_p`/`top_k`/`min_p`/`repetition_penalty`/`max_tokens`, snapshot-directory
+  model source (`config.json` + tokenizer + `.safetensors`), JSON `/health` readiness
+  (`model_ready: true`), discovery of interpreter-launched `mlx_vlm.server` processes, and
+  local quick list of MLX snapshots. The chat sidebar exposes MLX-only session overrides for
+  `repetition_penalty`, `enable_thinking` (ToggleSwitch) and `thinking_budget`; it warns and
+  blocks Send when thinking budget is >= max_tokens while thinking is enabled. llama.cpp's
+  `repeat_penalty` remains a separate field and is hidden for MLX. `scripts/install_mlx_minicpm5.sh`
+  prepares a pinned venv, downloads and verifies the official MiniCPM5-15B-A2.5B-MLX snapshot,
+  and writes local backend/profile files; the app itself never downloads models.
 * **Fermion v0.3.45 + Neutrino-2** — `fermion serve` command build/parse, LaunchSpec,
   health/stop lifecycle, adoption of interpreter-launched external `fermion serve`
   processes, local-only discovery of downloaded language models (Neutrino-2, Neutrino-8B,

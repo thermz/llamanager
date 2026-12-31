@@ -1,8 +1,9 @@
 //! OpenAI-compatible chat client (SPEC §6.3, §7) — completely Slint-free.
 //!
 //! Contents:
-//! * [`ChatParams`] – sampling parameters (`temperature`, `top_p`, `top_k`, `min_p`,
-//!   `repeat_penalty`, `max_tokens`), initialized from profile options + adapter defaults;
+//! * [`ChatParams`] – sampling/thinking parameters (`temperature`, `top_p`, `top_k`, `min_p`,
+//!   `repeat_penalty`, MLX-specific `repetition_penalty`, `enable_thinking`, `thinking_budget`,
+//!   `max_tokens`), initialized from profile options + adapter defaults;
 //! * [`ChatRequest`] / [`build_request_body`] – request builder for `POST /v1/chat/completions`
 //!   with `stream: true`;
 //! * [`SseParser`] / [`parse_sse_data`] / [`ServerTimings`] – incremental Server-Sent-Events
@@ -59,13 +60,19 @@ pub fn param_label(key: &str) -> &'static str {
         "top_k" => "Top-k",
         "min_p" => "Min-p",
         "repeat_penalty" => "Repeat penalty",
+        "repetition_penalty" => "Repetition penalty",
+        "enable_thinking" => "Thinking",
+        "thinking_budget" => "Thinking budget",
         "max_tokens" => "Max tokens",
         _ => "Parameter",
     }
 }
 
-/// Sampling parameters sent with each chat request. `None` means "omit from the request"
-/// (the server default applies). Overrides live only in the chat session.
+/// Sampling/thinking parameters sent with each chat request. `None` means "omit from the
+/// request" (the server default applies). Overrides live only in the chat session.
+///
+/// `repeat_penalty` is llama.cpp's field; `repetition_penalty` is MLX-VLM's separate field,
+/// kept independent so runtime capabilities and request names remain explicit.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChatParams {
     pub temperature: Option<f64>,
@@ -73,6 +80,9 @@ pub struct ChatParams {
     pub top_k: Option<i64>,
     pub min_p: Option<f64>,
     pub repeat_penalty: Option<f64>,
+    pub repetition_penalty: Option<f64>,
+    pub enable_thinking: Option<bool>,
+    pub thinking_budget: Option<i64>,
     pub max_tokens: Option<i64>,
 }
 
@@ -151,12 +161,24 @@ impl ChatParams {
                 .and_then(json_as_i64)
                 .or_else(|| default_json(key).and_then(|v| json_as_i64(&v)))
         };
+        let boolean = |key: &str| -> Option<bool> {
+            if !is_supported(key) {
+                return None;
+            }
+            values
+                .get(key)
+                .and_then(Value::as_bool)
+                .or_else(|| default_json(key).and_then(|v| v.as_bool()))
+        };
         Self {
             temperature: float("temperature"),
             top_p: float("top_p"),
             top_k: int("top_k"),
             min_p: float("min_p"),
             repeat_penalty: float("repeat_penalty"),
+            repetition_penalty: float("repetition_penalty"),
+            enable_thinking: boolean("enable_thinking"),
+            thinking_budget: int("thinking_budget"),
             max_tokens: if is_supported("max_tokens") {
                 values.get("max_tokens").and_then(json_as_i64).filter(|v| *v > 0)
             } else {
@@ -181,10 +203,17 @@ impl ChatParams {
             "top_k" => self.top_k = parse_opt_i64(text, 0, 1_000_000)?,
             "min_p" => self.min_p = parse_opt_f64(text, 0.0, 1.0)?,
             "repeat_penalty" => self.repeat_penalty = parse_opt_f64(text, 0.0, 10.0)?,
+            "repetition_penalty" => self.repetition_penalty = parse_opt_f64(text, 0.0, 10.0)?,
+            "thinking_budget" => self.thinking_budget = parse_opt_i64(text, 1, 1_000_000)?,
             "max_tokens" => self.max_tokens = parse_opt_i64(text, 1, 1_000_000)?,
             other => return Err(format!("unknown parameter \"{other}\"")),
         }
         Ok(())
+    }
+
+    /// Sets the boolean per-request thinking override.
+    pub fn set_enable_thinking(&mut self, enabled: bool) {
+        self.enable_thinking = Some(enabled);
     }
 
     /// Text shown in the sidebar field for one parameter (empty when unset).
@@ -195,6 +224,9 @@ impl ChatParams {
             "top_k" => self.top_k.map(|v| v.to_string()).unwrap_or_default(),
             "min_p" => self.min_p.map(format_float).unwrap_or_default(),
             "repeat_penalty" => self.repeat_penalty.map(format_float).unwrap_or_default(),
+            "repetition_penalty" => self.repetition_penalty.map(format_float).unwrap_or_default(),
+            "enable_thinking" => self.enable_thinking.map(|v| v.to_string()).unwrap_or_default(),
+            "thinking_budget" => self.thinking_budget.map(|v| v.to_string()).unwrap_or_default(),
             "max_tokens" => self.max_tokens.map(|v| v.to_string()).unwrap_or_default(),
             _ => String::new(),
         }
@@ -232,6 +264,21 @@ impl ChatParams {
             && let Some(v) = self.repeat_penalty
         {
             map.insert("repeat_penalty".into(), Value::from(v));
+        }
+        if allowed("repetition_penalty")
+            && let Some(v) = self.repetition_penalty
+        {
+            map.insert("repetition_penalty".into(), Value::from(v));
+        }
+        if allowed("enable_thinking")
+            && let Some(v) = self.enable_thinking
+        {
+            map.insert("enable_thinking".into(), Value::Bool(v));
+        }
+        if allowed("thinking_budget")
+            && let Some(v) = self.thinking_budget
+        {
+            map.insert("thinking_budget".into(), Value::from(v));
         }
         if allowed("max_tokens")
             && let Some(v) = self.max_tokens
@@ -1619,9 +1666,8 @@ mod tests {
             temperature: Some(0.2),
             top_p: Some(0.9),
             top_k: Some(20),
-            min_p: None,
-            repeat_penalty: None,
             max_tokens: Some(64),
+            ..ChatParams::default()
         };
         let body = build_request_body("qwen-alias", &messages, &params);
         assert_eq!(body["model"], json!("qwen-alias"));
@@ -1701,6 +1747,9 @@ mod tests {
             top_k: Some(20),
             min_p: Some(0.05),
             repeat_penalty: Some(1.1),
+            repetition_penalty: Some(1.2),
+            enable_thinking: Some(true),
+            thinking_budget: Some(512),
             max_tokens: Some(64),
         };
         let request = ChatRequest {
@@ -1718,6 +1767,65 @@ mod tests {
         assert!(body.get("top_k").is_none());
         assert!(body.get("min_p").is_none());
         assert!(body.get("repeat_penalty").is_none());
+        assert!(body.get("repetition_penalty").is_none());
+        assert!(body.get("enable_thinking").is_none());
+        assert!(body.get("thinking_budget").is_none());
+    }
+
+    #[test]
+    fn mlx_declares_thinking_and_repetition_penalty_and_sends_only_its_fields() {
+        use crate::adapter::MlxVlmAdapter;
+        let adapter = MlxVlmAdapter;
+        assert_eq!(
+            adapter.supported_chat_params(),
+            &[
+                "temperature",
+                "top_p",
+                "top_k",
+                "min_p",
+                "repetition_penalty",
+                "enable_thinking",
+                "thinking_budget",
+                "max_tokens"
+            ]
+        );
+        let mut profile = Profile::new("p", "P", "b", "models/minicpm5-mlx", "127.0.0.1", 8084);
+        profile.options.insert("temperature".into(), json!(1.0));
+        profile.options.insert("repetition_penalty".into(), json!(1.05));
+        profile.options.insert("enable_thinking".into(), json!(true));
+        profile.options.insert("thinking_budget".into(), json!(512));
+        profile.options.insert("max_tokens".into(), json!(4096));
+        // llama.cpp-only field must not leak into MLX defaults.
+        profile.options.insert("repeat_penalty".into(), json!(1.3));
+        let params = ChatParams::from_profile(&profile, Some(&adapter));
+        assert_eq!(params.temperature, Some(1.0));
+        assert_eq!(params.repetition_penalty, Some(1.05));
+        assert_eq!(params.repeat_penalty, None);
+        assert_eq!(params.enable_thinking, Some(true));
+        assert_eq!(params.thinking_budget, Some(512));
+        assert_eq!(params.max_tokens, Some(4096));
+
+        let request = ChatRequest {
+            host: "127.0.0.1".into(),
+            port: 8084,
+            alias: None,
+            messages: vec![ApiMessage::user("Ciao")],
+            params: ChatParams {
+                repeat_penalty: Some(1.2),
+                repetition_penalty: Some(1.05),
+                enable_thinking: Some(false),
+                thinking_budget: Some(256),
+                max_tokens: Some(1024),
+                ..ChatParams::default()
+            },
+            supported_params: adapter.supported_chat_params().to_vec(),
+        };
+        let body = request.build_body("models/minicpm5-15b-mlx");
+        assert_eq!(body["repetition_penalty"], json!(1.05));
+        assert_eq!(body["enable_thinking"], json!(false));
+        assert_eq!(body["thinking_budget"], json!(256));
+        assert_eq!(body["max_tokens"], json!(1024));
+        assert!(body.get("repeat_penalty").is_none());
     }
 
     #[test]
@@ -1729,15 +1837,24 @@ mod tests {
             ("top_k", "20"),
             ("min_p", "0.05"),
             ("repeat_penalty", "1.1"),
+            ("repetition_penalty", "1.05"),
+            ("thinking_budget", "512"),
             ("max_tokens", "64"),
         ] {
             params.set_from_text(key, text).unwrap();
         }
+        params.set_enable_thinking(false);
         assert_eq!(params.temperature, Some(0.25));
         assert_eq!(params.top_k, Some(20));
         assert_eq!(params.max_tokens, Some(64));
+        assert_eq!(params.repetition_penalty, Some(1.05));
+        assert_eq!(params.thinking_budget, Some(512));
+        assert_eq!(params.enable_thinking, Some(false));
         assert_eq!(params.format_param("temperature"), "0.25");
         assert_eq!(params.format_param("repeat_penalty"), "1.1");
+        assert_eq!(params.format_param("repetition_penalty"), "1.05");
+        assert_eq!(params.format_param("enable_thinking"), "false");
+        assert_eq!(params.format_param("thinking_budget"), "512");
         assert_eq!(params.format_param("top_k"), "20");
         assert_eq!(params.format_param("max_tokens"), "64");
 

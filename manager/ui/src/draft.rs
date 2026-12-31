@@ -13,6 +13,7 @@ use llamanager_core::adapter::{
 };
 use llamanager_core::discovery::TemporaryProfile;
 use llamanager_core::model::{resolve_path, Profile, SystemPrompt, DEFAULT_HOST, SCHEMA_VERSION};
+use llamanager_core::models_scan::validate_mlx_snapshot;
 use llamanager_core::slug::{slugify, unique_id};
 use llamanager_core::store::{validate_backend, LoadedWorkspace};
 use llamanager_core::validation::{validate_host, ValidationIssue};
@@ -554,6 +555,26 @@ pub fn model_note_for_backend(
     if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::FermionModel) {
         return fermion_model_note(model, &workspace.root, extra_args);
     }
+    if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::MlxSnapshot) {
+        let resolved = resolve_path(&workspace.root, model);
+        return match fs::metadata(&resolved) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                format!(
+                    "MLX model snapshot folder does not exist yet — it is required when the profile is started: {}",
+                    resolved.display()
+                ),
+                "warning",
+            ),
+            Err(e) => (
+                format!("Cannot access MLX model folder {}: {e}", resolved.display()),
+                "error",
+            ),
+            Ok(_) => match validate_mlx_snapshot(&resolved) {
+                Ok(()) => (String::new(), "none"),
+                Err(message) => (message, "error"),
+            },
+        };
+    }
     let resolved = resolve_path(&workspace.root, model);
     match fs::metadata(&resolved) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
@@ -975,6 +996,81 @@ mod tests {
         ];
         assert_eq!(next_free_port(&profiles), 8082);
         assert_eq!(next_free_port(&[]), 8080);
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn mlx_draft_schema_validation_and_model_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().to_path_buf();
+        let bin = ws.join("mlx-vlm/.venv/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("python");
+        fs::write(
+            &exe,
+            "#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then echo 0.8.6; exit 0; fi\nexit 0\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let snap = ws.join("models/minicpm5-15b-mlx");
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("config.json"), r#"{"model_type":"minicpm5_moe"}"#).unwrap();
+        fs::write(snap.join("tokenizer.json"), b"{}").unwrap();
+        fs::write(snap.join("model.safetensors"), b"weights").unwrap();
+
+        let registry = AdapterRegistry::with_builtin();
+        let loaded = open_workspace(&ws, &registry).unwrap();
+        let backend = LocalBackend::new("mlx-1", "MLX-VLM (v0.8.6)", "mlx-vlm", "mlx-vlm/.venv/bin");
+        llamanager_core::store::save_backend(&loaded, &registry, &backend).unwrap();
+        let ws_loaded = open_workspace(&ws, &registry).unwrap();
+        let health = ws_loaded.health("mlx-1").unwrap();
+        assert!(health.is_ok(), "{:?}", health.error);
+        assert!(health.version_warning.is_none(), "fake version matches VCG");
+        assert_eq!(health.version.as_deref(), Some("v0.8.6"));
+
+        let profile = Profile::new(
+            "mlx-minicpm5",
+            "MiniCPM5 MLX",
+            "mlx-1",
+            "models/minicpm5-15b-mlx",
+            "127.0.0.1",
+            8084,
+        );
+        let draft = ProfileDraft::from_profile(&profile, &ws_loaded, &registry);
+        let schema = schema_for_backend(Some("mlx-1"), &ws_loaded, &registry).unwrap();
+        assert_eq!(
+            schema.iter().map(|s| s.key).collect::<Vec<_>>(),
+            vec![
+                "enable_thinking",
+                "thinking_budget",
+                "max_tokens",
+                "prefill_step_size",
+                "max_kv_size",
+                "temperature",
+                "top_p",
+                "top_k",
+                "min_p",
+                "repetition_penalty"
+            ]
+        );
+        assert_eq!(model_note(&draft, &ws_loaded, &registry).1, "none");
+        assert!(!has_errors(&validate_draft(&draft, &ws_loaded, &registry)));
+
+        let mut missing = draft.clone();
+        missing.model = "models/missing-mlx".into();
+        assert_eq!(model_note(&missing, &ws_loaded, &registry).1, "warning");
+        assert!(validate_draft(&missing, &ws_loaded, &registry)
+            .iter()
+            .any(|i| i.field == "model" && i.is_error()));
+
+        let mut wrong = draft.clone();
+        wrong.model = "models/not-gguf.txt".into();
+        fs::write(ws.join("models/not-gguf.txt"), "x").unwrap();
+        assert_eq!(model_note(&wrong, &ws_loaded, &registry).1, "error");
     }
 
     #[test]

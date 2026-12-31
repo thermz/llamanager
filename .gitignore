@@ -4,6 +4,9 @@
 # Downloaded / locally built llama.cpp binaries (machine-specific)
 /llama.cpp/
 
+# Local MLX-VLM Python runtime environment (machine-specific)
+/mlx-vlm/
+
 # Local instance configuration (workspace data)
 /backends/
 /profiles/

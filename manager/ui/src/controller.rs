@@ -13,6 +13,7 @@ use slint::{
 };
 
 use llamanager_core::adapter::fermion::{discover_downloaded_models, DownloadedFermionModel};
+use llamanager_core::adapter::mlx_vlm;
 use llamanager_core::adapter::{Adapter, AdapterRegistry, ModelSourceKind, OptionSchema};
 use llamanager_core::bootstrap::{self, default_workspace_proposal};
 use llamanager_core::chat::{
@@ -23,7 +24,9 @@ use llamanager_core::discovery::{
 };
 use llamanager_core::metrics::{self, FermionStatus};
 use llamanager_core::model::resolve_path;
-use llamanager_core::models_scan::{scan_model_directories, ModelFile};
+use llamanager_core::models_scan::{
+    scan_mlx_model_directories, scan_model_directories, MlxModel, ModelFile,
+};
 use llamanager_core::port;
 use llamanager_core::process::{
     format_uptime, ProcessState, ProcessStatus, StartRequest, StopOutcome, Supervisor,
@@ -83,6 +86,21 @@ enum DraftTransition {
     NewProfile,
 }
 
+fn available_adapters(registry: &AdapterRegistry) -> Vec<&dyn Adapter> {
+    registry
+        .adapters()
+        .filter(|a| a.id() != mlx_vlm::ADAPTER_ID || mlx_vlm::platform_supported())
+        .collect()
+}
+
+fn model_kind_str(adapter: Option<&dyn Adapter>) -> &'static str {
+    match adapter.map(|a| a.model_source_kind()) {
+        Some(ModelSourceKind::FermionModel) => "fermion",
+        Some(ModelSourceKind::MlxSnapshot) => "mlx",
+        _ => "gguf",
+    }
+}
+
 fn discovery_context<'a>(ws: &'a LoadedWorkspace, registry: &'a AdapterRegistry) -> DiscoveryContext<'a> {
     DiscoveryContext {
         root: &ws.root,
@@ -113,6 +131,8 @@ pub struct Controller {
     model_scan: Vec<ModelFile>,
     /// Locally downloaded Fermion language models (no network, Phonon excluded).
     fermion_models: Vec<DownloadedFermionModel>,
+    /// MLX model snapshot directories found in the configured model directories.
+    mlx_models: Vec<MlxModel>,
     draft: Option<ProfileDraft>,
     selected_id: Option<String>,
     issues_dismissed: bool,
@@ -274,6 +294,7 @@ impl Controller {
                 watcher_error: None,
                 model_scan: Vec::new(),
                 fermion_models: Vec::new(),
+                mlx_models: Vec::new(),
                 draft: None,
                 selected_id: None,
                 issues_dismissed: false,
@@ -416,6 +437,8 @@ impl Controller {
         self.backend_editor = None;
         self.confirm = None;
         self.model_scan.clear();
+        self.fermion_models.clear();
+        self.mlx_models.clear();
         self.chooser_path = path.clone();
         self.reset_runtime_ui();
         self.reset_temp_ui();
@@ -493,10 +516,12 @@ impl Controller {
             Some(ws) => {
                 self.model_scan = scan_model_directories(&ws.root, &ws.settings.model_directories);
                 self.fermion_models = discover_downloaded_models();
+                self.mlx_models = scan_mlx_model_directories(&ws.root, &ws.settings.model_directories);
             }
             None => {
                 self.model_scan.clear();
                 self.fermion_models.clear();
+                self.mlx_models.clear();
             }
         }
     }
@@ -671,52 +696,83 @@ impl Controller {
             ws,
             &self.registry,
         );
-        if kind == ModelSourceKind::FermionModel {
-            let mut labels: Vec<SharedString> =
-                Vec::with_capacity(self.fermion_models.len() + 1);
-            labels.push(SharedString::from("Select a downloaded Fermion model…"));
-            for model in &self.fermion_models {
-                labels.push(SharedString::from(model.label()));
+        match kind {
+            ModelSourceKind::FermionModel => {
+                let mut labels: Vec<SharedString> =
+                    Vec::with_capacity(self.fermion_models.len() + 1);
+                labels.push(SharedString::from("Select a downloaded Fermion model…"));
+                for model in &self.fermion_models {
+                    labels.push(SharedString::from(model.label()));
+                }
+                let hint = if self.fermion_models.is_empty() {
+                    "No downloaded Fermion language models found locally (Neutrino-2, Neutrino-8B, Neutrino-0.6B). Download one with Fermion outside the app, or enter a local model path. The app never downloads models.".to_string()
+                } else {
+                    format!(
+                        "{} downloaded Fermion language model(s) found locally. Only downloaded models are listed; the app never downloads models. You can also enter a local model path.",
+                        self.fermion_models.len()
+                    )
+                };
+                app.set_model_quick_hint(hint.into());
+                app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
+                app.set_model_quick_enabled(!self.fermion_models.is_empty());
+                app.set_model_quick_index(0);
             }
-            let hint = if self.fermion_models.is_empty() {
-                "No downloaded Fermion language models found locally (Neutrino-2, Neutrino-8B, Neutrino-0.6B). Download one with Fermion outside the app, or enter a local model path. The app never downloads models.".to_string()
-            } else {
-                format!(
-                    "{} downloaded Fermion language model(s) found locally. Only downloaded models are listed; the app never downloads models. You can also enter a local model path.",
-                    self.fermion_models.len()
-                )
-            };
-            app.set_model_quick_hint(hint.into());
-            app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
-            app.set_model_quick_enabled(!self.fermion_models.is_empty());
-            app.set_model_quick_index(0);
-        } else {
-            let mut labels: Vec<SharedString> = Vec::with_capacity(self.model_scan.len() + 1);
-            labels.push(SharedString::from(QUICK_MODEL_PLACEHOLDER));
-            for model in &self.model_scan {
-                labels.push(SharedString::from(format!(
-                    "{}  ·  {}",
-                    model.file_name,
-                    model.size_display()
-                )));
+            ModelSourceKind::MlxSnapshot => {
+                let mut labels: Vec<SharedString> = Vec::with_capacity(self.mlx_models.len() + 1);
+                labels.push(SharedString::from("Select an MLX model snapshot…"));
+                for model in &self.mlx_models {
+                    labels.push(SharedString::from(format!(
+                        "{}  ·  {}",
+                        model.name,
+                        model.size_display()
+                    )));
+                }
+                let dir_count = ws.settings.model_directories.len();
+                let hint = if dir_count == 0 {
+                    "No model folders configured. Add folders in Settings to populate this list, or use Browse… to pick an MLX model folder.".to_string()
+                } else if self.mlx_models.is_empty() {
+                    format!(
+                        "No complete MLX model snapshots found in the {dir_count} configured model folder(s). Install one with the MLX helper script or choose its folder with Browse…."
+                    )
+                } else {
+                    format!(
+                        "{} MLX model snapshot(s) found in the {dir_count} configured model folder(s). Picking one fills the model path above.",
+                        self.mlx_models.len()
+                    )
+                };
+                app.set_model_quick_hint(hint.into());
+                app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
+                app.set_model_quick_enabled(!self.mlx_models.is_empty());
+                app.set_model_quick_index(0);
             }
-            let dir_count = ws.settings.model_directories.len();
-            let hint = if dir_count == 0 {
-                "No model folders configured. Add folders in Settings to populate this list, or use Browse… to pick a .gguf file.".to_string()
-            } else if self.model_scan.is_empty() {
-                format!(
-                    "No .gguf files found in the {dir_count} configured model folder(s). Check Settings → Model directories."
-                )
-            } else {
-                format!(
-                    "{} .gguf model(s) found in the {dir_count} configured model folder(s). Picking one fills the model path above.",
-                    self.model_scan.len()
-                )
-            };
-            app.set_model_quick_hint(hint.into());
-            app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
-            app.set_model_quick_enabled(!self.model_scan.is_empty());
-            app.set_model_quick_index(0);
+            ModelSourceKind::GgufFile => {
+                let mut labels: Vec<SharedString> = Vec::with_capacity(self.model_scan.len() + 1);
+                labels.push(SharedString::from(QUICK_MODEL_PLACEHOLDER));
+                for model in &self.model_scan {
+                    labels.push(SharedString::from(format!(
+                        "{}  ·  {}",
+                        model.file_name,
+                        model.size_display()
+                    )));
+                }
+                let dir_count = ws.settings.model_directories.len();
+                let hint = if dir_count == 0 {
+                    "No model folders configured. Add folders in Settings to populate this list, or use Browse… to pick a .gguf file.".to_string()
+                } else if self.model_scan.is_empty() {
+                    format!(
+                        "No .gguf files found in the {dir_count} configured model folder(s). Check Settings → Model directories."
+                    )
+                } else {
+                    format!(
+                        "{} .gguf model(s) found in the {dir_count} configured model folder(s). Picking one fills the model path above.",
+                        self.model_scan.len()
+                    )
+                };
+                app.set_model_quick_hint(hint.into());
+                app.set_model_quick_labels(ModelRc::new(VecModel::from(labels)));
+                app.set_model_quick_enabled(!self.model_scan.is_empty());
+                app.set_model_quick_index(0);
+            }
         }
 
         if let Some(draft) = &self.draft {
@@ -1794,11 +1850,7 @@ impl Controller {
             .as_deref()
             .and_then(|id| ws.backend(id))
             .and_then(|b| self.registry.get(&b.adapter));
-        let model_kind = if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::FermionModel) {
-            "fermion"
-        } else {
-            "gguf"
-        };
+        let model_kind = model_kind_str(adapter);
         let schema_label = adapter
             .map(|a| format!("{} schema", a.engine()))
             .unwrap_or_else(|| "schema".to_string());
@@ -2017,11 +2069,7 @@ impl Controller {
             .as_deref()
             .and_then(|id| ws.backend(id))
             .and_then(|b| self.registry.get(&b.adapter));
-        let kind = if adapter.is_some_and(|a| a.model_source_kind() == ModelSourceKind::FermionModel) {
-            "fermion"
-        } else {
-            "gguf"
-        };
+        let kind = model_kind_str(adapter);
         let label = adapter
             .map(|a| format!("{} schema", a.engine()))
             .unwrap_or_else(|| "schema".to_string());
@@ -2144,26 +2192,40 @@ impl Controller {
             ),
             None => ModelSourceKind::GgufFile,
         };
-        if kind == ModelSourceKind::FermionModel {
-            let picked = index
-                .checked_sub(1)
-                .and_then(|i| usize::try_from(i).ok())
-                .and_then(|i| self.fermion_models.get(i).cloned());
-            if let Some(model) = picked {
-                self.set_model_from_path(std::path::Path::new(&model.alias));
-            } else {
-                self.ui.global::<App>().set_model_quick_index(0);
+        match kind {
+            ModelSourceKind::FermionModel => {
+                let picked = index
+                    .checked_sub(1)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| self.fermion_models.get(i).cloned());
+                if let Some(model) = picked {
+                    self.set_model_from_path(std::path::Path::new(&model.alias));
+                } else {
+                    self.ui.global::<App>().set_model_quick_index(0);
+                }
             }
-            return;
-        }
-        let picked = index
-            .checked_sub(1)
-            .and_then(|i| usize::try_from(i).ok())
-            .and_then(|i| self.model_scan.get(i).cloned());
-        if let Some(model) = picked {
-            self.set_model_from_path(&model.path);
-        } else {
-            self.ui.global::<App>().set_model_quick_index(0);
+            ModelSourceKind::MlxSnapshot => {
+                let picked = index
+                    .checked_sub(1)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| self.mlx_models.get(i).cloned());
+                if let Some(model) = picked {
+                    self.set_model_from_path(&model.path);
+                } else {
+                    self.ui.global::<App>().set_model_quick_index(0);
+                }
+            }
+            ModelSourceKind::GgufFile => {
+                let picked = index
+                    .checked_sub(1)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| self.model_scan.get(i).cloned());
+                if let Some(model) = picked {
+                    self.set_model_from_path(&model.path);
+                } else {
+                    self.ui.global::<App>().set_model_quick_index(0);
+                }
+            }
         }
     }
 
@@ -2791,7 +2853,7 @@ impl Controller {
         let (Some(ws), Some(editor)) = (self.workspace.clone(), self.backend_editor.clone()) else {
             return;
         };
-        let adapters: Vec<&dyn Adapter> = self.registry.adapters().collect();
+        let adapters = available_adapters(&self.registry);
         let adapter_labels: Vec<SharedString> =
             adapters.iter().map(|a| SharedString::from(a.label())).collect();
         let adapter_index = adapters
@@ -2874,10 +2936,8 @@ impl Controller {
 
     fn on_adapter_selected(&mut self, index: i32) {
         let Some(mut editor) = self.backend_editor.clone() else { return };
-        let Some(adapter) = usize::try_from(index)
-            .ok()
-            .and_then(|i| self.registry.adapters().nth(i))
-        else {
+        let adapters = available_adapters(&self.registry);
+        let Some(adapter) = usize::try_from(index).ok().and_then(|i| adapters.get(i).copied()) else {
             return;
         };
         editor.adapter_id = adapter.id().to_string();
@@ -3355,6 +3415,9 @@ impl Controller {
         let show_top_k = target.supported_params.contains(&"top_k");
         let show_min_p = target.supported_params.contains(&"min_p");
         let show_repeat_penalty = target.supported_params.contains(&"repeat_penalty");
+        let show_repetition_penalty = target.supported_params.contains(&"repetition_penalty");
+        let show_thinking_controls = target.supported_params.contains(&"enable_thinking")
+            && target.supported_params.contains(&"thinking_budget");
         for app in self.chat_apps() {
             app.set_chat_title(format!("llamanager — Chat — {}", target.name).into());
             app.set_chat_profile_name(target.name.clone().into());
@@ -3370,6 +3433,8 @@ impl Controller {
             app.set_chat_show_top_k(show_top_k);
             app.set_chat_show_min_p(show_min_p);
             app.set_chat_show_repeat_penalty(show_repeat_penalty);
+            app.set_chat_show_repetition_penalty(show_repetition_penalty);
+            app.set_chat_show_thinking_controls(show_thinking_controls);
             app.set_chat_input("".into());
             app.set_chat_streaming(false);
             app.set_chat_status("Ready".into());
@@ -3413,6 +3478,18 @@ impl Controller {
                     .repeat_penalty
                     .map(llamanager_core::adapter::format_float)
                     .unwrap_or_else(|| "unset".into()),
+                "repetition_penalty" => defaults
+                    .repetition_penalty
+                    .map(llamanager_core::adapter::format_float)
+                    .unwrap_or_else(|| "unset".into()),
+                "enable_thinking" => defaults
+                    .enable_thinking
+                    .map(|v| if v { "on" } else { "off" }.to_string())
+                    .unwrap_or_else(|| "unset".into()),
+                "thinking_budget" => defaults
+                    .thinking_budget
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unset".into()),
                 "max_tokens" => defaults
                     .max_tokens
                     .map(|v| v.to_string())
@@ -3431,6 +3508,9 @@ impl Controller {
             app.set_chat_param_top_k(params.format_param("top_k").into());
             app.set_chat_param_min_p(params.format_param("min_p").into());
             app.set_chat_param_repeat_penalty(params.format_param("repeat_penalty").into());
+            app.set_chat_param_repetition_penalty(params.format_param("repetition_penalty").into());
+            app.set_chat_param_thinking_budget(params.format_param("thinking_budget").into());
+            app.set_chat_param_enable_thinking(params.enable_thinking.unwrap_or(false));
             app.set_chat_param_max_tokens(params.format_param("max_tokens").into());
             app.set_chat_params_defaults_note(note.clone().into());
         }
@@ -3555,10 +3635,15 @@ impl Controller {
             app.set_chat_param_top_k("".into());
             app.set_chat_param_min_p("".into());
             app.set_chat_param_repeat_penalty("".into());
+            app.set_chat_param_repetition_penalty("".into());
+            app.set_chat_param_thinking_budget("".into());
+            app.set_chat_param_enable_thinking(false);
             app.set_chat_param_max_tokens("".into());
             app.set_chat_show_top_k(true);
             app.set_chat_show_min_p(true);
             app.set_chat_show_repeat_penalty(true);
+            app.set_chat_show_repetition_penalty(false);
+            app.set_chat_show_thinking_controls(false);
         }
     }
 
@@ -3660,9 +3745,63 @@ impl Controller {
             "top_k" => app.set_chat_param_top_k(text.into()),
             "min_p" => app.set_chat_param_min_p(text.into()),
             "repeat_penalty" => app.set_chat_param_repeat_penalty(text.into()),
+            "repetition_penalty" => app.set_chat_param_repetition_penalty(text.into()),
+            "thinking_budget" => app.set_chat_param_thinking_budget(text.into()),
             "max_tokens" => app.set_chat_param_max_tokens(text.into()),
             _ => {}
         }
+    }
+
+    /// Recomputes cross-field validation specific to runtime thinking controls. A parse error
+    /// already stored by `on_chat_param_edited` is not overwritten here.
+    fn validate_chat_thinking_params(&mut self) {
+        let thinking_supported = self
+            .chat_target
+            .as_ref()
+            .is_some_and(|t| t.supported_params.contains(&"enable_thinking"));
+        let mut message: Option<String> = None;
+        if thinking_supported && self.chat.params.enable_thinking != Some(false) {
+            if let (Some(budget), Some(max_tokens)) = (
+                self.chat.params.thinking_budget,
+                self.chat.params.max_tokens,
+            ) && budget >= max_tokens
+            {
+                message = Some(format!(
+                    "Thinking budget ({budget}) must be smaller than Max tokens ({max_tokens}) so the final answer has room to generate."
+                ));
+            }
+        }
+        if let Some(message) = message {
+            self.chat_params_invalid = true;
+            self.chat_params_error = message;
+        } else {
+            self.chat_params_invalid = false;
+            self.chat_params_error.clear();
+        }
+        let error = if self.chat_params_invalid {
+            self.chat_params_error.clone()
+        } else {
+            String::new()
+        };
+        for app in self.chat_apps() {
+            app.set_chat_params_error(error.clone().into());
+        }
+    }
+
+    fn on_chat_thinking_toggled(&mut self, enabled: bool) {
+        let supported = self
+            .chat_target
+            .as_ref()
+            .is_some_and(|t| t.supported_params.contains(&"enable_thinking"));
+        if !supported {
+            return;
+        }
+        self.chat.params.set_enable_thinking(enabled);
+        for app in self.chat_apps() {
+            app.set_chat_param_enable_thinking(enabled);
+        }
+        self.validate_chat_thinking_params();
+        self.update_chat_controls();
     }
 
     fn on_chat_param_edited(&mut self, key: String, text: String) {
@@ -3685,13 +3824,11 @@ impl Controller {
         }
         match self.chat.params.set_from_text(&key, &text) {
             Ok(()) => {
-                self.chat_params_invalid = false;
-                self.chat_params_error.clear();
                 for app in self.chat_apps() {
-                    app.set_chat_params_error("".into());
                     // Keep the raw text as typed; the main-window mirror needs the update.
                     Self::set_chat_param_prop(&app, &key, text.clone());
                 }
+                self.validate_chat_thinking_params();
             }
             Err(message) => {
                 self.chat_params_invalid = true;
@@ -3712,10 +3849,8 @@ impl Controller {
         self.chat.params = self.chat_defaults.clone();
         self.chat_params_invalid = false;
         self.chat_params_error.clear();
-        for app in self.chat_apps() {
-            app.set_chat_params_error("".into());
-        }
         self.push_chat_params_ui();
+        self.validate_chat_thinking_params();
         self.update_chat_controls();
     }
 
@@ -4163,19 +4298,20 @@ fn register_callbacks_on(ctl: &Rc<RefCell<Controller>>, actions: &Actions) {
                     };
                     ctl.browse_model_start().map(|start| (start, kind))
                 },
-                |(start, kind)| {
-                    if kind == ModelSourceKind::FermionModel {
-                        rfd::FileDialog::new()
-                            .set_title("Choose a local Fermion model file")
-                            .set_directory(&start)
-                            .pick_file()
-                    } else {
-                        rfd::FileDialog::new()
-                            .set_title("Choose a GGUF model")
-                            .add_filter("GGUF model", &["gguf", "GGUF"])
-                            .set_directory(&start)
-                            .pick_file()
-                    }
+                |(start, kind)| match kind {
+                    ModelSourceKind::FermionModel => rfd::FileDialog::new()
+                        .set_title("Choose a local Fermion model file")
+                        .set_directory(&start)
+                        .pick_file(),
+                    ModelSourceKind::MlxSnapshot => rfd::FileDialog::new()
+                        .set_title("Choose an MLX model snapshot folder")
+                        .set_directory(&start)
+                        .pick_folder(),
+                    ModelSourceKind::GgufFile => rfd::FileDialog::new()
+                        .set_title("Choose a GGUF model")
+                        .add_filter("GGUF model", &["gguf", "GGUF"])
+                        .set_directory(&start)
+                        .pick_file(),
                 },
                 |ctl, picked| ctl.apply_browse_model(picked),
             );
@@ -4335,6 +4471,12 @@ fn register_callbacks_on(ctl: &Rc<RefCell<Controller>>, actions: &Actions) {
         let c = Rc::clone(ctl);
         actions.on_chat_param_edited(move |key: SharedString, text: SharedString| {
             c.borrow_mut().on_chat_param_edited(key.to_string(), text.to_string());
+        });
+    }
+    {
+        let c = Rc::clone(ctl);
+        actions.on_chat_thinking_toggled(move |enabled: bool| {
+            c.borrow_mut().on_chat_thinking_toggled(enabled);
         });
     }
     simple!(on_chat_reset_defaults, on_chat_reset_defaults);

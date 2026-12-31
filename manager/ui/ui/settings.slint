@@ -309,7 +309,7 @@ export component SettingsPanel inherits Rectangle {
                                 clicked => { Actions.open-add-backend(); }
                             }
                         }
-                        FieldHint { text: "A Local Backend is a runtime environment: llama.cpp (v1.1.1-dev, executable llama-server) or Fermion (v0.3.45, executable fermion). The directory is optional; when empty the executable is resolved from PATH. The executable is validated when you save."; }
+                        FieldHint { text: "A Local Backend is a runtime environment: llama.cpp (v1.1.1-dev, executable llama-server), Fermion (v0.3.45, executable fermion) or MLX-VLM (v0.8.6, macOS Apple Silicon only, Python venv executable python). The directory is optional; when empty the executable is resolved from PATH. The executable is validated when you save."; }
                         if App.backends.length == 0: Text {
                             text: "No Local Backends yet. Add one to be able to link profiles to an engine.";
                             color: Theme.text-faint;
@@ -610,7 +610,7 @@ export component BackendEditorDialog inherits Rectangle {
                     spacing: 8px;
                     TextField {
                         text <=> App.backend-dir;
-                        placeholder: "Optional: folder with llama-server / fermion (empty = PATH)";
+                        placeholder: "Optional: folder with llama-server / fermion / MLX venv python (empty = PATH)";
                         accessible-name: "Backend directory";
                         monospace: true;
                         horizontal-stretch: 1;
@@ -623,7 +623,7 @@ export component BackendEditorDialog inherits Rectangle {
                         clicked => { Actions.browse-backend-dir(); }
                     }
                 }
-                FieldHint { text: "Folder containing the engine executable (llama-server / llama-server.exe for llama.cpp; fermion / fermion.exe for Fermion). Leave empty to resolve it from PATH."; }
+                FieldHint { text: "Folder containing the engine executable: llama-server (llama.cpp), fermion (Fermion), or the bin folder of an MLX-VLM Python venv containing python (MLX-VLM). Leave empty to resolve it from PATH."; }
             }
 
             if App.backend-check != "": Notice {

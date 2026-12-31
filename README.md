@@ -36,16 +36,21 @@ Local assets are intentionally **not** tracked by git:
 ## Main features
 
 - **Local Backends**: configured instances of a runtime environment — compiled-in
-  `llama.cpp (v1.1.1-dev)` and `Fermion (v0.3.45)` runtime backends with stable ids.
-  The executable directory is optional; when empty the executable is resolved from `PATH`.
-  Legacy `llama.cpp@v1.1.1-dev` backend files remain valid without forced migration. A
-  detected runtime version that differs from the VCG shows a small non-blocking ⚠️ warning.
+  `llama.cpp (v1.1.1-dev)`, `Fermion (v0.3.45)` and `MLX-VLM (v0.8.6)` runtime backends with
+  stable ids. The executable directory is optional; when empty the executable is resolved
+  from `PATH`. Legacy `llama.cpp@v1.1.1-dev` backend files remain valid without forced
+  migration. A detected runtime version that differs from the VCG shows a small non-blocking
+  ⚠️ warning. MLX-VLM is macOS Apple Silicon only; its Local Backend directory points to the
+  `bin` folder of a Python venv containing `python` and the `mlx-vlm` package.
 - **LLM Runtime Profiles**: versioned JSON files under `profiles/`, linking a Local Backend
-  to a model source (llama.cpp `.gguf`; Fermion local model alias/path), host/port, typed
+  to a model source (llama.cpp `.gguf`; Fermion local model alias/path; MLX-VLM snapshot
+  directory with `config.json`, tokenizer and `.safetensors` weights), host/port, typed
   options validated by the runtime schema and raw `extra_args`. Includes command preview and
   copy. Fermion profiles offer only locally downloaded Neutrino language models
   (Neutrino-2, Neutrino-8B, Neutrino-0.6B; no downloads, Phonon speech models excluded) and a
-  Neutrino-2 preset with `ctx = 131072`.
+  Neutrino-2 preset with `ctx = 131072`. MLX profiles can be launched from the local quick
+  list of complete snapshot directories; readiness is checked via `/health` JSON
+  (`model_ready: true`).
 - **Process execution**: one detached child process per started profile, health polling,
   Start/Stop/Restart, PID/uptime, occupied-port detection with a free-port proposal.
 - **Resilience**: startup process discovery reconciles running `llama-server` and
@@ -58,10 +63,14 @@ Local assets are intentionally **not** tracked by git:
 - **Workspace configuration**: human-readable JSON files, hot reload via manual Refresh and
   a native filesystem watcher (debounced, negligible overhead).
 - **System prompt library + Chat**: saved prompts with tags, resizable sidebar, runtime
-  declared session parameters (llama.cpp: six; Fermion: `temperature`, `top_p`,
-  `max_tokens`), streaming responses (SSE), decode-speed reporting (server timings or
+  declared session parameters (llama.cpp: six including `repeat_penalty`; Fermion:
+  `temperature`, `top_p`, `max_tokens`; MLX-VLM: `temperature`, `top_p`, `top_k`, `min_p`,
+  `repetition_penalty`, `max_tokens`, plus per-chat `enable_thinking` and `thinking_budget`
+  overrides), streaming responses (SSE), decode-speed reporting (server timings or
   client-side estimate), collapsible thinking, selectable/copyable bubbles, Cmd/Ctrl+Enter
-  to send, ephemeral conversations.
+  to send, ephemeral conversations. `repeat_penalty` (llama.cpp) and `repetition_penalty`
+  (MLX-VLM) are distinct fields; `repetition_penalty` and the thinking controls are only
+  shown for MLX-VLM and are hidden for the other runtimes.
 
 See [`manager/SPEC.md`](manager/SPEC.md), the D2 runtime delta in
 [`manager/SPEC-D2.md`](manager/SPEC-D2.md) and [`manager/PLAN.md`](manager/PLAN.md) for the
@@ -72,12 +81,19 @@ full specification and delivery plan.
 - Current stable Rust toolchain (developed with Rust 1.100, edition 2024).
 - On macOS: Xcode Command Line Tools. Slint renders with its built-in femtovg/OpenGL
   backend (`cmake`/`pkg-config` are not required).
-- A local `llama.cpp` build providing `llama-server` (VCG `v1.1.1-dev`) and/or an existing
-  **Fermion** installation providing `fermion` (VCG `v0.3.45`). Binaries are **not**
+- A local `llama.cpp` build providing `llama-server` (VCG `v1.1.1-dev`), an existing
+  **Fermion** installation providing `fermion` (VCG `v0.3.45`), and/or an **MLX-VLM**
+  Python environment on macOS Apple Silicon (VCG `v0.8.6`). Binaries/runtimes are **not**
   bundled in this repository: install them separately and point a Local Backend to the
-  folder containing `llama-server` / `fermion` (`llama-server.exe` / `fermion.exe` on
-  Windows) or leave the directory empty to resolve them from `PATH`. The app does not
-  install/download runtimes or models.
+  folder containing `llama-server` / `fermion` / the venv's `python`
+  (`llama-server.exe` / `fermion.exe` / `python.exe` on Windows) or leave the directory
+  empty to resolve them from `PATH`. The app does not install/download runtimes or models.
+- For MLX-VLM, the model source is a local snapshot directory containing `config.json`,
+  tokenizer files and `.safetensors` weights. On Apple Silicon the optional script
+  `scripts/install_mlx_minicpm5.sh` prepares a pinned `mlx-vlm` venv under `mlx-vlm/`,
+  downloads and verifies the official MiniCPM5-15B-A2.5B-MLX 4-bit snapshot into
+  `models/minicpm5-15b-a2.5b-mlx/`, and writes local `mlx-vlm` backend / MiniCPM5 profile
+  files if missing. The app itself never triggers a model download.
 - For Fermion, the weights already downloaded by Fermion are used (`~/.fermion/models/` or
   `$FERMION_MODEL_DIR`, plus the local Hugging Face cache). Only downloaded language models
   (Neutrino-2, Neutrino-8B, Neutrino-0.6B) are selectable; Phonon speech models and
@@ -182,6 +198,10 @@ the repository root as working directory, a `llama.cpp/bin/llama-server` binary 
   `.download-ok` marker.
 - `serve.sh <model-name>` / `stop.sh <model-name|all>` — start/stop `llama-server` using
   `models/<model-name>/model.conf` and `run/<name>.pid`.
+- `install_mlx_minicpm5.sh [--no-config] [--force-config]` — Apple Silicon only: creates the
+  isolated `mlx-vlm/.venv` with pinned `mlx-vlm`, downloads/resumes/verifies the pinned
+  `openbmb/MiniCPM5-15B-A2.5B-MLX` snapshot into `models/minicpm5-15b-a2.5b-mlx/`, and writes
+  `backends/mlx-vlm.json` + `profiles/minicpm5-15b-mlx.json` when absent.
 
 ## License
 

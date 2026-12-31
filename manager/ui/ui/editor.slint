@@ -566,7 +566,7 @@ export component ProfileEditor inherits Rectangle {
                         HorizontalLayout {
                             spacing: 8px;
                             FieldLabel {
-                                text: App.draft-model-kind == "fermion" ? "Model (Fermion)" : "Model (.gguf)";
+                                text: App.draft-model-kind == "fermion" ? "Model (Fermion)" : (App.draft-model-kind == "mlx" ? "Model (MLX snapshot)" : "Model (.gguf)");
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
                             }
@@ -579,7 +579,7 @@ export component ProfileEditor inherits Rectangle {
                         }
                         TextField {
                             text <=> App.draft-model;
-                            placeholder: App.draft-model-kind == "fermion" ? "neutrino-2 or /path/to/local/model" : "/path/to/model.gguf";
+                            placeholder: App.draft-model-kind == "fermion" ? "neutrino-2 or /path/to/local/model" : (App.draft-model-kind == "mlx" ? "/path/to/mlx-model-snapshot" : "/path/to/model.gguf");
                             accessible-name: "Model path";
                             invalid: App.error-model != "";
                             monospace: true;
@@ -595,7 +595,7 @@ export component ProfileEditor inherits Rectangle {
                         HorizontalLayout {
                             spacing: 10px;
                             FieldLabel {
-                                text: App.draft-model-kind == "fermion" ? "Downloaded models" : "Quick list";
+                                text: App.draft-model-kind == "fermion" ? "Downloaded models" : (App.draft-model-kind == "mlx" ? "MLX models" : "Quick list");
                                 vertical-alignment: center;
                             }
                             ComboBox {

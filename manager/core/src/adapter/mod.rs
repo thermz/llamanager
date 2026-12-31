@@ -18,10 +18,12 @@ use crate::validation::ValidationIssue;
 
 pub mod fermion;
 pub mod llama_cpp;
+pub mod mlx_vlm;
 pub mod spec;
 
 pub use fermion::FermionAdapter;
 pub use llama_cpp::LlamaCppAdapter;
+pub use mlx_vlm::MlxVlmAdapter;
 pub use spec::{LaunchSpec, ParseError, SpecError, SpecValue};
 
 /// Chat parameters supported by the llama.cpp runtime (sidebar order).
@@ -37,6 +39,18 @@ pub const LLAMA_CHAT_PARAMS: &[&str] = &[
 /// Chat parameters supported by the Fermion runtime (sidebar order).
 pub const FERMION_CHAT_PARAMS: &[&str] = &["temperature", "top_p", "max_tokens"];
 
+/// Chat parameters supported by the MLX-VLM runtime (sidebar order).
+pub const MLX_CHAT_PARAMS: &[&str] = &[
+    "temperature",
+    "top_p",
+    "top_k",
+    "min_p",
+    "repetition_penalty",
+    "enable_thinking",
+    "thinking_budget",
+    "max_tokens",
+];
+
 /// What kind of model source a runtime consumes (drives the profile editor selector).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelSourceKind {
@@ -44,6 +58,8 @@ pub enum ModelSourceKind {
     GgufFile,
     /// Fermion catalog aliases / local model files discovered locally (no downloads).
     FermionModel,
+    /// MLX model snapshot directories (`config.json` + tokenizer + safetensors).
+    MlxSnapshot,
 }
 
 /// Compatibility of the installed runtime with the runtime backend's VCG.
@@ -473,6 +489,7 @@ pub enum ExecutableError {
     NotFoundOnPath { executable: String },
     NotExecutable(PathBuf),
     Io { path: PathBuf, message: String },
+    UnsupportedPlatform(String),
 }
 
 impl fmt::Display for ExecutableError {
@@ -499,6 +516,7 @@ impl fmt::Display for ExecutableError {
             ExecutableError::Io { path, message } => {
                 write!(f, "Cannot access {}: {message}", path.display())
             }
+            ExecutableError::UnsupportedPlatform(message) => write!(f, "{message}"),
         }
     }
 }
@@ -583,6 +601,16 @@ impl fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+/// How the supervisor decides that a runtime's HTTP health endpoint is ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadinessProbe {
+    /// Any `200 OK` response is ready (llama.cpp, Fermion).
+    HttpOk,
+    /// `200 OK` plus a JSON body whose boolean field `field` is `true` (MLX-VLM
+    /// `/health` answers 200 even while the model is still preloading).
+    JsonFieldTrue(&'static str),
+}
+
 /// Process lifecycle hooks declared by an adapter (SPEC §4.3, §7): readiness probe,
 /// poll cadence, startup timeout and graceful-stop grace period.
 ///
@@ -590,8 +618,10 @@ impl std::error::Error for CommandError {}
 /// 120 s startup timeout, SIGTERM/terminate followed by a 10 s grace before a forced kill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lifecycle {
-    /// HTTP path probed with `GET` until it answers `200 OK`.
+    /// HTTP path probed with `GET` until it answers ready.
     pub health_path: String,
+    /// Rules deciding when the health response means ready.
+    pub readiness: ReadinessProbe,
     /// Delay between two readiness probes while the process is starting.
     pub probe_interval: Duration,
     /// Timeout of a single probe request.
@@ -607,6 +637,7 @@ impl Lifecycle {
     pub fn llama_cpp() -> Self {
         Self {
             health_path: llama_cpp::HEALTH_PATH.to_string(),
+            readiness: ReadinessProbe::HttpOk,
             probe_interval: llama_cpp::PROBE_INTERVAL,
             probe_timeout: llama_cpp::PROBE_TIMEOUT,
             startup_timeout: llama_cpp::STARTUP_TIMEOUT,
@@ -618,10 +649,23 @@ impl Lifecycle {
     pub fn fermion() -> Self {
         Self {
             health_path: fermion::HEALTH_PATH.to_string(),
+            readiness: ReadinessProbe::HttpOk,
             probe_interval: fermion::PROBE_INTERVAL,
             probe_timeout: fermion::PROBE_TIMEOUT,
             startup_timeout: fermion::STARTUP_TIMEOUT,
             stop_grace: fermion::STOP_GRACE,
+        }
+    }
+
+    /// Lifecycle of the MLX-VLM adapter.
+    pub fn mlx_vlm() -> Self {
+        Self {
+            health_path: mlx_vlm::HEALTH_PATH.to_string(),
+            readiness: ReadinessProbe::JsonFieldTrue("model_ready"),
+            probe_interval: mlx_vlm::PROBE_INTERVAL,
+            probe_timeout: mlx_vlm::PROBE_TIMEOUT,
+            startup_timeout: mlx_vlm::STARTUP_TIMEOUT,
+            stop_grace: mlx_vlm::STOP_GRACE,
         }
     }
 }
@@ -861,7 +905,11 @@ impl AdapterRegistry {
     /// Registry with all built-in runtime backends (llama.cpp and Fermion).
     pub fn with_builtin() -> Self {
         Self {
-            adapters: vec![Box::new(LlamaCppAdapter), Box::new(FermionAdapter)],
+            adapters: vec![
+                Box::new(LlamaCppAdapter),
+                Box::new(FermionAdapter),
+                Box::new(MlxVlmAdapter),
+            ],
         }
     }
 
