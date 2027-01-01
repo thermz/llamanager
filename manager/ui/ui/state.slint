@@ -101,6 +101,40 @@ export struct ChatBubble {
     thinking-streaming: bool,
 }
 
+/// One item of the ephemeral agent timeline (D5).
+export struct AgentBubble {
+    /// Interaction id for approval/question bubbles (empty otherwise).
+    id: string,
+    /// "user" | "assistant" | "tool" | "error" | "approval" | "question"
+    kind: string,
+    /// Tool name (uppercase) for tool rows; empty otherwise.
+    title: string,
+    /// User prompt, assistant answer, tool detail output or error text.
+    text: string,
+    /// Tool arguments and result/output detail (expanded view).
+    detail: string,
+    /// Compact one-line argument summary (path, command, question...).
+    summary: string,
+    /// "streaming" | "done" | "cancelled" | "running" | "ok" | "error" | "pending" | "approved" | "denied" | "answered"
+    state: string,
+    /// Assistant thinking/reasoning text.
+    thinking: string,
+    /// Header label of the collapsible thinking section.
+    thinking-label: string,
+    /// True while the assistant message is still streaming.
+    thinking-streaming: bool,
+    /// Sub-agent scope label (empty for the main agent).
+    scope: string,
+}
+
+/// One row of the agent session history sidebar (D8).
+export struct AgentSessionRow {
+    id: string,
+    title: string,
+    subtitle: string,
+    active: bool,
+}
+
 // UI state pushed by the Rust controller (single source of truth lives in Rust).
 export global App {
     // View routing: true = first-launch / invalid-workspace chooser, false = main window.
@@ -179,6 +213,8 @@ export global App {
     in-out property <bool> can-restart: false;
     /// True when the selected profile is running and its adapter supports chat (D4).
     in-out property <bool> can-chat: false;
+    /// True when the selected profile is running and its adapter supports the agent harness (D5).
+    in-out property <bool> can-agent: false;
 
     // Temporary profile detail (D3): read-only view of an unmatched running process
     in-out property <bool> temp-open: false;
@@ -277,6 +313,33 @@ export global App {
     in-out property <bool> chat-can-send: false;
     in-out property <string> chat-error: "";
     in-out property <string> chat-status: "";
+
+    // Agent window (D5)
+    in-out property <string> agent-title: "llamanager — Agent";
+    in-out property <string> agent-profile-name: "";
+    in-out property <string> agent-profile-subtitle: "";
+    in-out property <string> agent-model-label: "";
+    in-out property <bool> agent-ready: false;
+    in-out property <string> agent-unavailable-note: "";
+    in-out property <[AgentBubble]> agent-messages;
+    in-out property <string> agent-input: "";
+    in-out property <bool> agent-streaming: false;
+    in-out property <bool> agent-can-send: false;
+    in-out property <string> agent-error: "";
+    in-out property <string> agent-status: "";
+    in-out property <int> agent-scroll-tick: 0;
+    // D6 policy controls
+    in-out property <bool> agent-terminal-enabled: false;
+    in-out property <string> agent-approval-mode: "conservative";
+    // D6 pending question panel
+    in-out property <string> agent-question-id: "";
+    in-out property <string> agent-question-text: "";
+    in-out property <string> agent-question-options: "";
+    in-out property <string> agent-question-input: "";
+    // D8 session history
+    in-out property <[AgentSessionRow]> agent-sessions;
+    in-out property <string> agent-session-id: "";
+    in-out property <string> agent-session-title: "";
 
     // Confirmation dialog
     in-out property <bool> confirm-open: false;
@@ -395,6 +458,24 @@ export global Actions {
     callback chat-reset-defaults();
     callback chat-sidebar-resized(length);
     callback chat-tick();
+
+    // Agent (D5)
+    callback open-agent();
+    callback agent-close();
+    callback agent-new();
+    callback agent-send();
+    callback agent-stop();
+    callback agent-input-edited(string);
+    callback agent-tick();
+    callback agent-approval(string, string);
+    callback agent-answer-question();
+    callback agent-question-input-edited(string);
+    callback agent-terminal-toggled(bool);
+    callback agent-approval-cycle();
+    callback agent-session-selected(string);
+    callback agent-session-title-edited(string);
+    callback agent-session-rename();
+    callback agent-session-delete();
 
     // Confirmation dialog
     callback confirm-accepted();

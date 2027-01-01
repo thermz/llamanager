@@ -764,6 +764,12 @@ pub trait Adapter: Send + Sync {
         false
     }
 
+    /// Capability flag: does this backend's OpenAI-compatible endpoint support tool
+    /// calling (`tools`, `tool_calls`, `role: "tool"`) well enough for the agent harness?
+    fn supports_tools(&self) -> bool {
+        false
+    }
+
     /// Declares the chat parameters supported by this runtime (ordered, sidebar order).
     fn supported_chat_params(&self) -> &'static [&'static str] {
         LLAMA_CHAT_PARAMS

@@ -71,6 +71,12 @@ Local assets are intentionally **not** tracked by git:
   to send, ephemeral conversations. `repeat_penalty` (llama.cpp) and `repetition_penalty`
   (MLX-VLM) are distinct fields; `repetition_penalty` and the thinking controls are only
   shown for MLX-VLM and are hidden for the other runtimes.
+- **Rig Agent harness** (`manager/agent`, Rig 0.47.2): an in-app agent window opened from a
+  running profile with streaming text/thinking, workspace-jailed tools (`read_file`,
+  `list_dir`, `search_files`, `write_file`, `edit_file`, `ask_user`, opt-in `terminal`),
+  diff previews, per-session approval policy, sub-agents exposed as a `task` tool with
+  presets under `agents/`, and file-based session history with resume under
+  `agent-sessions/` (see [`manager/docs/RIG-AGENT-HARNESS.md`](manager/docs/RIG-AGENT-HARNESS.md)).
 
 See [`manager/SPEC.md`](manager/SPEC.md), the D2 runtime delta in
 [`manager/SPEC-D2.md`](manager/SPEC-D2.md) and [`manager/PLAN.md`](manager/PLAN.md) for the
@@ -78,7 +84,7 @@ full specification and delivery plan.
 
 ## Requirements
 
-- Current stable Rust toolchain (developed with Rust 1.100, edition 2024).
+- Current stable Rust toolchain (edition 2024; workspace MSRV 1.97.1, required by Rig 0.47.2; developed with Rust 1.100.1).
 - On macOS: Xcode Command Line Tools. Slint renders with its built-in femtovg/OpenGL
   backend (`cmake`/`pkg-config` are not required).
 - A local `llama.cpp` build providing `llama-server` (VCG `v1.1.1-dev`), an existing

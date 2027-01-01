@@ -13,11 +13,17 @@ use slint::{
 };
 
 use llamanager_core::adapter::fermion::{discover_downloaded_models, DownloadedFermionModel};
+use llamanager_core::agent_store::{
+    self, AgentSessionFile, AgentSessionSummary, SavedAgentBubble, AGENT_SESSION_SCHEMA_VERSION,
+};
 use llamanager_core::adapter::mlx_vlm;
 use llamanager_core::adapter::{Adapter, AdapterRegistry, ModelSourceKind, OptionSchema};
 use llamanager_core::bootstrap::{self, default_workspace_proposal};
 use llamanager_core::chat::{
     self, ChatEvent, ChatParams, ChatRequest, ChatStream, Conversation, ResponseStats,
+};
+use llamanager_agent::{
+    AgentConfig, AgentEvent, AgentSession, ApprovalDecision, ApprovalMode, RuntimeDialect,
 };
 use llamanager_core::discovery::{
     DiscoveryContext, DiscoveryEngine, PortConflicts, TemporaryProfile,
@@ -42,13 +48,18 @@ use crate::draft::{
 };
 use crate::view::{self, QUICK_MODEL_PLACEHOLDER};
 use crate::{
-    Actions, App, AppWindow, ChatBubble, ChatWindow, ExtraArgRow, OptionRow, ProfileRow, TempFieldRow,
+    Actions, AgentBubble, AgentSessionRow, AgentWindow, App, AppWindow, ChatBubble, ChatWindow,
+    ExtraArgRow, OptionRow, ProfileRow, TempFieldRow,
 };
 
 /// How often the UI refreshes process state, PID, uptime and the profile list.
 const RUNTIME_TICK: Duration = Duration::from_millis(500);
 /// How often the UI drains chat stream events while a response is being generated (D4).
 const CHAT_TICK: Duration = Duration::from_millis(40);
+/// How often the UI drains agent session events while a turn is running (D5).
+const AGENT_TICK: Duration = Duration::from_millis(40);
+/// Default system prompt of the in-app agent harness (D5).
+const AGENT_SYSTEM_PROMPT: &str = "You are a helpful agentic assistant working inside the user's local workspace. Use the provided tools to inspect files when needed, and answer concisely. All tool paths are confined to the workspace.";
 /// Sidebar width limits of the chat window splitter (logical pixels).
 const CHAT_SIDEBAR_MIN: f32 = 260.0;
 const CHAT_SIDEBAR_MAX: f32 = 560.0;
@@ -69,6 +80,8 @@ struct ChatTarget {
     defaults: ChatParams,
     /// Chat parameters declared by the runtime backend (sidebar visibility + request body).
     supported_params: Vec<&'static str>,
+    /// Stable adapter id of the runtime backend (used by the agent dialect factory).
+    adapter_id: String,
 }
 
 /// A Start blocked by an occupied port, waiting for the user's decision (SPEC §6.2).
@@ -203,6 +216,45 @@ pub struct Controller {
     chat_ready: bool,
     /// Default parameter values of the current chat (`Reset defaults`).
     chat_defaults: ChatParams,
+
+    // ----- D5: agent window (Rig harness) -----
+    /// The (lazily created) agent window; hidden on close and reused on reopen.
+    agent_window: Option<AgentWindow>,
+    /// Running profile the agent window is attached to (`None` = closed).
+    agent_target: Option<ChatTarget>,
+    /// Rig session worker, if an agent session is open.
+    agent_session: Option<AgentSession>,
+    /// Periodic timer draining agent session events.
+    agent_timer: Timer,
+    /// Current composer text (mirrors `App.agent-input`).
+    agent_input: String,
+    /// Non-fatal agent error shown in the composer area.
+    agent_error: String,
+    /// Timeline model (replaced as a whole on each event batch).
+    agent_bubbles: Vec<AgentBubble>,
+    agent_bubbles_model: Rc<VecModel<AgentBubble>>,
+    /// Maps tool call ids / stream part ids to timeline bubble indices.
+    agent_tool_ids: Vec<(String, usize)>,
+    /// Whether the attached profile is currently running.
+    agent_ready: bool,
+    /// True from Send until TurnDone/error/cancel of the current agent turn.
+    agent_turn_active: bool,
+    // D6 policy / pending question
+    agent_policy_terminal: bool,
+    agent_policy_mode: ApprovalMode,
+    agent_pending_question: Option<String>,
+    agent_question_text: String,
+    agent_question_options: String,
+    agent_question_input: String,
+    // D8 session history
+    agent_session_id: String,
+    agent_session_title: String,
+    agent_created_at: u64,
+    agent_updated_at: u64,
+    agent_history_snapshot: Option<serde_json::Value>,
+    agent_sessions: Vec<AgentSessionSummary>,
+    agent_sessions_model: Rc<VecModel<AgentSessionRow>>,
+    agent_scroll_tick: i32,
 }
 
 fn backend_position(ws: &LoadedWorkspace, backend_id: Option<&str>) -> i32 {
@@ -334,6 +386,31 @@ impl Controller {
                 chat_messages_model: Rc::new(VecModel::default()),
                 chat_ready: false,
                 chat_defaults: ChatParams::default(),
+                agent_window: None,
+                agent_target: None,
+                agent_session: None,
+                agent_timer: Timer::default(),
+                agent_input: String::new(),
+                agent_error: String::new(),
+                agent_bubbles: Vec::new(),
+                agent_bubbles_model: Rc::new(VecModel::default()),
+                agent_tool_ids: Vec::new(),
+                agent_ready: false,
+                agent_turn_active: false,
+                agent_policy_terminal: false,
+                agent_policy_mode: ApprovalMode::Conservative,
+                agent_pending_question: None,
+                agent_question_text: String::new(),
+                agent_question_options: String::new(),
+                agent_question_input: String::new(),
+                agent_session_id: String::new(),
+                agent_session_title: String::new(),
+                agent_created_at: 0,
+                agent_updated_at: 0,
+                agent_history_snapshot: None,
+                agent_sessions: Vec::new(),
+                agent_sessions_model: Rc::new(VecModel::default()),
+                agent_scroll_tick: 0,
             })
         });
         register_callbacks(&ctl);
@@ -853,6 +930,7 @@ impl Controller {
         app.set_can_stop(false);
         app.set_can_restart(false);
         app.set_can_chat(false);
+        app.set_can_agent(false);
     }
 
     /// Fetches Fermion `/api/status` for the selected running Fermion profile (throttled to
@@ -930,6 +1008,7 @@ impl Controller {
         self.refresh_runtime_ui();
         // If the profile of an open chat stopped (or restarted), enable/disable the chat.
         self.sync_chat_availability();
+        self.sync_agent_availability();
     }
 
     /// Refreshes the profile list and the runtime bar of the selected profile.
@@ -1169,6 +1248,7 @@ impl Controller {
             app.set_can_stop(false);
             app.set_can_restart(false);
             app.set_can_chat(false);
+            app.set_can_agent(false);
             return;
         };
 
@@ -1234,7 +1314,9 @@ impl Controller {
             .backend(&profile.backend)
             .and_then(|b| self.registry.get(&b.adapter));
         let supports_chat = backend_adapter.is_some_and(|a| a.supports_chat());
+        let supports_tools = backend_adapter.is_some_and(|a| a.supports_tools());
         app.set_can_chat(state == ProcessState::Running && supports_chat);
+        app.set_can_agent(state == ProcessState::Running && supports_tools);
         // Compact Fermion metrics row: selected running Fermion profile only.
         let has_metrics = backend_adapter.is_some_and(|a| a.has_runtime_metrics());
         if has_metrics && state == ProcessState::Running {
@@ -3294,6 +3376,7 @@ impl Controller {
             alias,
             defaults,
             supported_params,
+            adapter_id: adapter.id().to_string(),
         };
         self.open_chat_window(target);
     }
@@ -3356,6 +3439,7 @@ impl Controller {
             alias,
             defaults,
             supported_params,
+            adapter_id: adapter.id().to_string(),
         };
         self.open_chat_window(target);
     }
@@ -3644,6 +3728,1075 @@ impl Controller {
             app.set_chat_show_repeat_penalty(true);
             app.set_chat_show_repetition_penalty(false);
             app.set_chat_show_thinking_controls(false);
+        }
+    }
+
+
+    // -----------------------------------------------------------------------------------
+    // D5–D8: agent window (Rig harness, approvals, sub-agents, session history)
+    // -----------------------------------------------------------------------------------
+
+    fn agent_apps(&self) -> Vec<App<'_>> {
+        let mut apps = vec![self.ui.global::<App>()];
+        if let Some(win) = &self.agent_window {
+            apps.push(win.global::<App>());
+        }
+        apps
+    }
+
+    fn agent_bubble(kind: &str, title: &str, text: &str) -> AgentBubble {
+        AgentBubble {
+            id: "".into(),
+            kind: kind.into(),
+            title: title.into(),
+            text: text.into(),
+            detail: "".into(),
+            summary: "".into(),
+            state: if kind == "assistant" { "streaming".into() } else { "done".into() },
+            thinking: "".into(),
+            thinking_label: "".into(),
+            thinking_streaming: false,
+            scope: "".into(),
+        }
+    }
+
+    fn saved_bubble_to_ui(b: &SavedAgentBubble) -> AgentBubble {
+        let mut state = b.state.clone();
+        if state == "streaming" || state == "pending" || state == "running" {
+            state = "cancelled".to_string();
+        }
+        let mut summary = b.summary.clone();
+        if summary.is_empty() && b.kind == "tool" {
+            if let Some(args) = b.detail.strip_prefix("arguments: ") {
+                let args = args.split("\n→ ").next().unwrap_or(args);
+                summary = tool_summary(args);
+            }
+        }
+        AgentBubble {
+            id: b.id.clone().into(),
+            kind: b.kind.clone().into(),
+            title: b.title.clone().into(),
+            text: b.text.clone().into(),
+            detail: b.detail.clone().into(),
+            summary: summary.into(),
+            state: state.into(),
+            thinking: b.thinking.clone().into(),
+            thinking_label: b.thinking_label.clone().into(),
+            thinking_streaming: false,
+            scope: b.scope.clone().into(),
+        }
+    }
+
+    fn saved_bubbles_to_ui(bubbles: &[SavedAgentBubble]) -> Vec<AgentBubble> {
+        let mut out = Vec::new();
+        for b in bubbles {
+            // Older session files kept thinking attached to the assistant bubble; split it
+            // into a chronological thinking step before the answer.
+            if b.kind == "assistant" && !b.thinking.is_empty() {
+                let mut t = Self::saved_bubble_to_ui(&SavedAgentBubble {
+                    kind: "thinking".into(),
+                    title: String::new(),
+                    text: b.thinking.clone(),
+                    detail: String::new(),
+                    summary: String::new(),
+                    state: "done".into(),
+                    thinking: String::new(),
+                    thinking_label: format!("{} chars", b.thinking.chars().count()),
+                    thinking_streaming: false,
+                    scope: b.scope.clone(),
+                    id: String::new(),
+                });
+                t.kind = "thinking".into();
+                out.push(t);
+            }
+            let mut ui = Self::saved_bubble_to_ui(b);
+            if ui.kind == "assistant" {
+                ui.thinking = "".into();
+                ui.thinking_label = "".into();
+                ui.thinking_streaming = false;
+            }
+            out.push(ui);
+        }
+        out
+    }
+
+    fn ui_bubble_to_saved(b: &AgentBubble) -> SavedAgentBubble {
+        SavedAgentBubble {
+            id: b.id.to_string(),
+            kind: b.kind.to_string(),
+            title: b.title.to_string(),
+            text: b.text.to_string(),
+            detail: b.detail.to_string(),
+            summary: b.summary.to_string(),
+            state: b.state.to_string(),
+            thinking: b.thinking.to_string(),
+            thinking_label: b.thinking_label.to_string(),
+            thinking_streaming: b.thinking_streaming,
+            scope: b.scope.to_string(),
+        }
+    }
+
+    fn agent_target_running(&self) -> bool {
+        let Some(target) = &self.agent_target else { return false };
+        let Some(ws) = &self.workspace else { return false };
+        if target.temporary {
+            if self.discovery.temp(&target.id).is_none() {
+                return false;
+            }
+        } else if ws.profile(&target.id).is_none() {
+            return false;
+        }
+        self.supervisor
+            .status(&target.id)
+            .is_some_and(|status| status.state == ProcessState::Running)
+    }
+
+    fn agent_streaming_flag(&self) -> bool {
+        self.agent_turn_active
+    }
+
+    fn update_agent_controls(&self) {
+        let ready = self.agent_ready;
+        let streaming = self.agent_streaming_flag();
+        let can_send = ready
+            && !streaming
+            && !self.agent_input.trim().is_empty()
+            && self.agent_target.is_some()
+            && self.agent_session.is_some()
+            && self.agent_pending_question.is_none();
+        for app in self.agent_apps() {
+            app.set_agent_ready(ready);
+            app.set_agent_streaming(streaming);
+            app.set_agent_can_send(can_send);
+        }
+    }
+
+    fn push_agent_meta_ui(&self) {
+        for app in self.agent_apps() {
+            app.set_agent_terminal_enabled(self.agent_policy_terminal);
+            app.set_agent_approval_mode(self.agent_policy_mode.as_str().into());
+            app.set_agent_session_id(self.agent_session_id.clone().into());
+            app.set_agent_session_title(self.agent_session_title.clone().into());
+            app.set_agent_question_id(
+                self.agent_pending_question.clone().unwrap_or_default().into(),
+            );
+            app.set_agent_question_text(self.agent_question_text.clone().into());
+            app.set_agent_question_options(self.agent_question_options.clone().into());
+            app.set_agent_question_input(self.agent_question_input.clone().into());
+        }
+    }
+
+    fn push_agent_bubbles(&mut self) {
+        // Update the existing model rows incrementally instead of replacing the whole
+        // vector: replacing it can recreate item components (losing expanded tool cards)
+        // and interferes with the ScrollView position while streaming.
+        let model = self.agent_bubbles_model.clone();
+        let old_len = model.row_count();
+        let new_len = self.agent_bubbles.len();
+        if new_len < old_len {
+            model.set_vec(self.agent_bubbles.clone());
+        } else {
+            for i in 0..new_len {
+                if i < old_len {
+                    if model.row_data(i).as_ref() != Some(&self.agent_bubbles[i]) {
+                        model.set_row_data(i, self.agent_bubbles[i].clone());
+                    }
+                } else {
+                    model.push(self.agent_bubbles[i].clone());
+                }
+            }
+        }
+        self.agent_scroll_tick = self.agent_scroll_tick.wrapping_add(1);
+        let tick = self.agent_scroll_tick;
+        for app in self.agent_apps() {
+            app.set_agent_scroll_tick(tick);
+        }
+    }
+
+    fn refresh_agent_sessions_list(&mut self) {
+        let Some(ws) = self.workspace.clone() else { return };
+        self.agent_sessions = agent_store::list_summaries(&ws.root);
+        let rows: Vec<AgentSessionRow> = self
+            .agent_sessions
+            .iter()
+            .map(|s| AgentSessionRow {
+                id: s.id.clone().into(),
+                title: s.title.clone().into(),
+                subtitle: format!(
+                    "{} · {} · {}",
+                    if s.profile_name.is_empty() { "—" } else { &s.profile_name },
+                    if s.model.is_empty() { "model ?" } else { &s.model },
+                    format_date(s.updated_at)
+                )
+                .into(),
+                active: s.id == self.agent_session_id,
+            })
+            .collect();
+        self.agent_sessions_model.set_vec(rows);
+        for app in self.agent_apps() {
+            app.set_agent_sessions(ModelRc::new(self.agent_sessions_model.clone()));
+        }
+    }
+
+    fn start_agent_timer(&self) {
+        let ui_weak = self.ui.as_weak();
+        self.agent_timer.start(TimerMode::Repeated, AGENT_TICK, move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.global::<Actions>().invoke_agent_tick();
+            }
+        });
+    }
+
+    fn spawn_agent_session(&mut self) -> Result<(), String> {
+        let Some(target) = self.agent_target.clone() else {
+            return Err("No agent target".to_string());
+        };
+        let Some(ws) = self.workspace.clone() else {
+            return Err("No workspace".to_string());
+        };
+        let config = AgentConfig {
+            host: target.host.clone(),
+            port: target.port,
+            model: target.alias.clone(),
+            dialect: RuntimeDialect::for_adapter_id(&target.adapter_id),
+            workspace: ws.root.clone(),
+            system_prompt: AGENT_SYSTEM_PROMPT.to_string(),
+            max_turns: 16,
+        };
+        let session = AgentSession::spawn_with_history(config, self.agent_history_snapshot.clone())
+            .map_err(|e| e.to_string())?;
+        session.set_terminal_enabled(self.agent_policy_terminal);
+        session.set_approval_mode(self.agent_policy_mode);
+        self.agent_session = Some(session);
+        Ok(())
+    }
+
+    fn refresh_agent_header(&self) {
+        let (name, subtitle, model_label) = match &self.agent_target {
+            Some(t) => (
+                t.name.clone(),
+                format!("{}:{}", t.host, t.port),
+                match &t.alias {
+                    Some(alias) => alias.clone(),
+                    None => "(first model from /v1/models)".to_string(),
+                },
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        for app in self.agent_apps() {
+            app.set_agent_title(format!("llamanager — Agent — {name}").into());
+            app.set_agent_profile_name(name.clone().into());
+            app.set_agent_profile_subtitle(subtitle.clone().into());
+            app.set_agent_model_label(model_label.clone().into());
+            app.set_agent_ready(self.agent_ready);
+            app.set_agent_error(self.agent_error.clone().into());
+            app.set_agent_messages(ModelRc::new(self.agent_bubbles_model.clone()));
+        }
+    }
+
+    /// Writes the current session transcript + Rig history to agent-sessions/<id>.json.
+    fn persist_agent_session(&mut self) {
+        let Some(ws) = self.workspace.clone() else { return };
+        let Some(target) = self.agent_target.clone() else { return };
+        if self.agent_session_id.is_empty() || self.agent_bubbles.is_empty() {
+            return;
+        }
+        if self.agent_session_title.trim().is_empty() {
+            if let Some(first) = self.agent_bubbles.iter().find(|b| b.kind == "user") {
+                self.agent_session_title = agent_store::title_from_prompt(&first.text);
+            }
+        }
+        let history = self
+            .agent_session
+            .as_ref()
+            .and_then(|s| s.history_json())
+            .or_else(|| self.agent_history_snapshot.clone());
+        let now = agent_store::now_secs();
+        if self.agent_created_at == 0 {
+            self.agent_created_at = now;
+        }
+        self.agent_updated_at = now;
+        let file = AgentSessionFile {
+            schema_version: AGENT_SESSION_SCHEMA_VERSION,
+            id: self.agent_session_id.clone(),
+            title: self.agent_session_title.clone(),
+            created_at: self.agent_created_at,
+            updated_at: now,
+            profile_id: target.id.clone(),
+            profile_name: target.name.clone(),
+            adapter_id: target.adapter_id.clone(),
+            model: target.alias.clone().unwrap_or_default(),
+            system_prompt: AGENT_SYSTEM_PROMPT.to_string(),
+            terminal_enabled: self.agent_policy_terminal,
+            approval_mode: self.agent_policy_mode.as_str().to_string(),
+            history,
+            bubbles: self.agent_bubbles.iter().map(Self::ui_bubble_to_saved).collect(),
+        };
+        if let Err(e) = agent_store::save_session(&ws.root, &file) {
+            self.toast(format!("Could not save agent session: {e}"), true);
+        } else {
+            self.refresh_agent_sessions_list();
+            self.push_agent_meta_ui();
+        }
+    }
+
+    fn reset_agent_session_fields(&mut self) {
+        self.agent_session_id.clear();
+        self.agent_session_title.clear();
+        self.agent_created_at = 0;
+        self.agent_updated_at = 0;
+        self.agent_history_snapshot = None;
+        self.agent_bubbles.clear();
+        self.agent_tool_ids.clear();
+        self.agent_input.clear();
+        self.agent_error.clear();
+        self.agent_pending_question = None;
+        self.agent_question_text.clear();
+        self.agent_question_options.clear();
+        self.agent_question_input.clear();
+        self.agent_turn_active = false;
+        self.agent_bubbles_model.set_vec(Vec::new());
+    }
+
+    fn start_fresh_agent_session(&mut self) {
+        let Some(ws) = self.workspace.clone() else { return };
+        self.agent_session = None;
+        self.agent_timer.stop();
+        self.reset_agent_session_fields();
+        self.agent_session_id = agent_store::new_session_id(&ws.root);
+        let now = agent_store::now_secs();
+        self.agent_created_at = now;
+        self.agent_updated_at = now;
+        self.agent_ready = self.agent_target_running();
+        let mut spawn_error: Option<String> = None;
+        if self.agent_ready {
+            if let Err(e) = self.spawn_agent_session() {
+                spawn_error = Some(format!("Cannot start the agent session: {e}"));
+                self.agent_ready = false;
+            }
+        }
+        let note = if !self.agent_ready && spawn_error.is_none() {
+            "The profile is not running — start it and reopen Agent.".to_string()
+        } else {
+            String::new()
+        };
+        self.agent_error = spawn_error.unwrap_or_default();
+        let status = if self.agent_ready { "Ready" } else if self.agent_error.is_empty() { "Profile not running" } else { "Error" };
+        for app in self.agent_apps() {
+            app.set_agent_unavailable_note(note.clone().into());
+            app.set_agent_input("".into());
+            app.set_agent_error(self.agent_error.clone().into());
+            app.set_agent_streaming(false);
+            app.set_agent_status(status.into());
+        }
+        self.refresh_agent_sessions_list();
+        self.refresh_agent_header();
+        self.push_agent_meta_ui();
+        self.push_agent_bubbles();
+        self.update_agent_controls();
+    }
+
+    /// Agent button of the profile runtime bar: opens the harness for a running saved profile.
+    fn on_open_agent(&mut self) {
+        let Some(ws) = self.workspace.clone() else { return };
+        let Some(id) = self.selected_existing_id() else {
+            self.toast("Save the profile before opening Agent", true);
+            return;
+        };
+        let Some(profile) = ws.profile(&id).cloned() else { return };
+        let Some(status) = self.supervisor.status(&id) else {
+            self.toast("Start the profile before opening Agent", true);
+            return;
+        };
+        if status.state != ProcessState::Running {
+            self.toast("Start the profile before opening Agent", true);
+            return;
+        }
+        let Some(adapter) = ws
+            .backend(&profile.backend)
+            .and_then(|b| self.registry.get(&b.adapter))
+        else {
+            self.toast("The profile's Local Backend/adapter is not available", true);
+            return;
+        };
+        if !adapter.supports_tools() {
+            self.toast("This backend does not support tool calling", true);
+            return;
+        }
+        let alias = if adapter.model_source_kind() == ModelSourceKind::FermionModel {
+            profile
+                .options
+                .get("served_model_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        } else {
+            Self::first_alias(profile.options.get("alias"))
+        };
+        let defaults = ChatParams::from_profile(&profile, Some(adapter));
+        let supported_params = adapter.supported_chat_params().to_vec();
+        let target = ChatTarget {
+            id: profile.id,
+            temporary: false,
+            name: profile.name,
+            host: status.host,
+            port: status.port,
+            alias,
+            defaults,
+            supported_params,
+            adapter_id: adapter.id().to_string(),
+        };
+        self.open_agent_window(target);
+    }
+
+    fn open_agent_window(&mut self, target: ChatTarget) {
+        if self.agent_window.is_none() {
+            match AgentWindow::new() {
+                Ok(win) => {
+                    if let Some(ctl) = self.self_weak.upgrade() {
+                        register_callbacks_on(&ctl, &win.global::<Actions>());
+                    }
+                    let weak = self.self_weak.clone();
+                    win.window().on_close_requested(move || {
+                        if let Some(ctl) = weak.upgrade() {
+                            if let Ok(mut c) = ctl.try_borrow_mut() {
+                                c.close_agent();
+                            }
+                        }
+                        CloseRequestResponse::HideWindow
+                    });
+                    self.agent_window = Some(win);
+                }
+                Err(e) => {
+                    self.toast(format!("Cannot open the agent window: {e}"), true);
+                    return;
+                }
+            }
+        }
+        self.agent_target = Some(target);
+        self.agent_policy_terminal = false;
+        self.agent_policy_mode = ApprovalMode::Conservative;
+        self.start_fresh_agent_session();
+        if let Some(win) = &self.agent_window {
+            let _ = win.show();
+        }
+    }
+
+    fn close_agent(&mut self) {
+        self.persist_agent_session();
+        self.agent_session = None;
+        self.agent_timer.stop();
+        self.agent_target = None;
+        self.agent_ready = false;
+        self.reset_agent_session_fields();
+        if let Some(win) = &self.agent_window {
+            let _ = win.hide();
+        }
+        for app in self.agent_apps() {
+            app.set_agent_messages(ModelRc::new(self.agent_bubbles_model.clone()));
+            app.set_agent_title("llamanager — Agent".into());
+            app.set_agent_profile_name("".into());
+            app.set_agent_profile_subtitle("".into());
+            app.set_agent_model_label("".into());
+            app.set_agent_ready(false);
+            app.set_agent_unavailable_note("".into());
+            app.set_agent_input("".into());
+            app.set_agent_streaming(false);
+            app.set_agent_can_send(false);
+            app.set_agent_error("".into());
+            app.set_agent_status("".into());
+            app.set_agent_question_id("".into());
+            app.set_agent_sessions(ModelRc::new(VecModel::from(Vec::<AgentSessionRow>::new())));
+        }
+    }
+
+    fn on_agent_close(&mut self) {
+        self.close_agent();
+    }
+
+    fn on_agent_new(&mut self) {
+        if self.agent_target.is_none() {
+            return;
+        }
+        self.persist_agent_session();
+        self.start_fresh_agent_session();
+    }
+
+    fn on_agent_input_edited(&mut self, text: String) {
+        self.agent_input = text;
+        for app in self.agent_apps() {
+            app.set_agent_input(self.agent_input.clone().into());
+        }
+        self.update_agent_controls();
+    }
+
+    fn on_agent_send(&mut self) {
+        if self.agent_session.is_none() || self.agent_streaming_flag() || self.agent_pending_question.is_some() {
+            return;
+        }
+        if !self.agent_target_running() {
+            self.agent_ready = false;
+            self.agent_error = "The profile is no longer running — restart it and reopen Agent.".to_string();
+            self.refresh_agent_header();
+            self.update_agent_controls();
+            return;
+        }
+        let text = self.agent_input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.agent_session_title.trim().is_empty() {
+            self.agent_session_title = agent_store::title_from_prompt(&text);
+        }
+        self.agent_bubbles.push(Self::agent_bubble("user", "", &text));
+        self.agent_turn_active = true;
+        self.agent_input.clear();
+        self.agent_error.clear();
+        for app in self.agent_apps() {
+            app.set_agent_input("".into());
+            app.set_agent_error("".into());
+            app.set_agent_status("Generating…".into());
+        }
+        self.push_agent_meta_ui();
+        let send_result = self.agent_session.as_ref().map(|s| s.send(text));
+        if let Err(e) = send_result.unwrap_or(Err(llamanager_agent::AgentError::Closed)) {
+            self.agent_error = e.to_string();
+            self.agent_turn_active = false;
+            for app in self.agent_apps() {
+                app.set_agent_error(self.agent_error.clone().into());
+                app.set_agent_status("Error".into());
+            }
+        } else {
+            self.start_agent_timer();
+        }
+        self.push_agent_bubbles();
+        self.update_agent_controls();
+    }
+
+    fn on_agent_stop(&mut self) {
+        if let Some(session) = &self.agent_session {
+            session.cancel();
+        }
+        for app in self.agent_apps() {
+            app.set_agent_status("Stopping…".into());
+        }
+    }
+
+    fn on_agent_approval(&mut self, id: String, decision: String) {
+        let d = match decision.as_str() {
+            "once" => ApprovalDecision::AllowOnce,
+            "session" => ApprovalDecision::AllowSession,
+            _ => ApprovalDecision::Deny,
+        };
+        if let Some(session) = &self.agent_session {
+            session.respond_approval(&id, d);
+        }
+        let new_state = match d {
+            ApprovalDecision::Deny => "denied",
+            _ => "approved",
+        };
+        if let Some(b) = self.agent_bubbles.iter_mut().find(|b| b.kind == "approval" && b.id == id) {
+            b.state = new_state.into();
+        }
+        self.push_agent_bubbles();
+    }
+
+    fn on_agent_question_input_edited(&mut self, text: String) {
+        self.agent_question_input = text;
+        for app in self.agent_apps() {
+            app.set_agent_question_input(self.agent_question_input.clone().into());
+        }
+    }
+
+    fn on_agent_answer_question(&mut self) {
+        let Some(id) = self.agent_pending_question.clone() else { return };
+        let answer = self.agent_question_input.trim().to_string();
+        if answer.is_empty() {
+            return;
+        }
+        if let Some(session) = &self.agent_session {
+            session.respond_question(&id, answer.clone());
+        }
+        if let Some(b) = self.agent_bubbles.iter_mut().find(|b| b.kind == "question" && b.id == id) {
+            b.state = "answered".into();
+            let mut d = b.detail.to_string();
+            if !d.is_empty() {
+                d.push_str("\n→ ");
+            } else {
+                d.push_str("→ ");
+            }
+            d.push_str(&answer);
+            b.detail = d.into();
+        }
+        self.agent_pending_question = None;
+        self.agent_question_text.clear();
+        self.agent_question_options.clear();
+        self.agent_question_input.clear();
+        self.push_agent_meta_ui();
+        self.push_agent_bubbles();
+        self.update_agent_controls();
+    }
+
+    fn on_agent_terminal_toggled(&mut self, enabled: bool) {
+        self.agent_policy_terminal = enabled;
+        if let Some(session) = &self.agent_session {
+            session.set_terminal_enabled(enabled);
+        }
+        self.push_agent_meta_ui();
+        self.persist_agent_session();
+    }
+
+    fn on_agent_approval_cycle(&mut self) {
+        self.agent_policy_mode = self.agent_policy_mode.next();
+        if let Some(session) = &self.agent_session {
+            session.set_approval_mode(self.agent_policy_mode);
+        }
+        self.push_agent_meta_ui();
+        self.persist_agent_session();
+    }
+
+    fn on_agent_session_title_edited(&mut self, text: String) {
+        self.agent_session_title = text;
+    }
+
+    fn on_agent_session_rename(&mut self) {
+        let Some(ws) = self.workspace.clone() else { return };
+        if self.agent_session_id.is_empty() {
+            return;
+        }
+        let title = self.agent_session_title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let path = ws.root.join(agent_store::AGENT_SESSIONS_DIR).join(format!("{}.json", self.agent_session_id));
+        if path.exists() {
+            match agent_store::rename_session(&ws.root, &self.agent_session_id, &title) {
+                Ok(file) => {
+                    self.agent_session_title = file.title;
+                    self.agent_updated_at = file.updated_at;
+                }
+                Err(e) => self.toast(format!("Could not rename session: {e}"), true),
+            }
+        } else {
+            self.persist_agent_session();
+        }
+        self.push_agent_meta_ui();
+        self.refresh_agent_sessions_list();
+        self.toast("Session renamed", false);
+    }
+
+    fn on_agent_session_delete(&mut self) {
+        let Some(ws) = self.workspace.clone() else { return };
+        let id = self.agent_session_id.clone();
+        if id.is_empty() {
+            return;
+        }
+        if let Err(e) = agent_store::delete_session(&ws.root, &id) {
+            self.toast(format!("Could not delete session: {e}"), true);
+            return;
+        }
+        self.start_fresh_agent_session();
+        self.toast("Session deleted", false);
+    }
+
+    fn on_agent_session_selected(&mut self, id: String) {
+        let Some(ws) = self.workspace.clone() else { return };
+        if id == self.agent_session_id && self.agent_target.is_some() {
+            return;
+        }
+        self.persist_agent_session();
+        self.agent_session = None;
+        self.agent_timer.stop();
+        let file = match agent_store::load_session(&ws.root, &id) {
+            Ok(f) => f,
+            Err(e) => {
+                self.toast(format!("Cannot open session: {e}"), true);
+                self.refresh_agent_sessions_list();
+                return;
+            }
+        };
+        self.reset_agent_session_fields();
+        self.agent_session_id = file.id.clone();
+        self.agent_session_title = file.title.clone();
+        self.agent_created_at = file.created_at;
+        self.agent_updated_at = file.updated_at;
+        self.agent_history_snapshot = file.history.clone();
+        self.agent_policy_terminal = file.terminal_enabled;
+        self.agent_policy_mode = ApprovalMode::from_str(&file.approval_mode);
+        self.agent_bubbles = Self::saved_bubbles_to_ui(&file.bubbles);
+
+        let profile = ws.profile(&file.profile_id).cloned();
+        let (host, port, name, adapter_id) = match &profile {
+            Some(profile) => {
+                let (host, port) = match self.supervisor.status(&profile.id) {
+                    Some(st) if st.state.is_active() => (st.host.clone(), st.port),
+                    _ => (profile.host.clone(), profile.port),
+                };
+                let adapter_id = ws
+                    .backend(&profile.backend)
+                    .map(|b| b.adapter.clone())
+                    .unwrap_or_else(|| file.adapter_id.clone());
+                (host, port, profile.name.clone(), adapter_id)
+            }
+            None => (
+                "127.0.0.1".to_string(),
+                0,
+                if file.profile_name.is_empty() { "Unknown profile".to_string() } else { file.profile_name.clone() },
+                file.adapter_id.clone(),
+            ),
+        };
+        let target = ChatTarget {
+            id: file.profile_id.clone(),
+            temporary: false,
+            name,
+            host,
+            port,
+            alias: if file.model.is_empty() { None } else { Some(file.model.clone()) },
+            defaults: ChatParams::default(),
+            supported_params: Vec::new(),
+            adapter_id,
+        };
+        self.agent_target = Some(target);
+        self.agent_ready = profile.is_some() && self.agent_target_running();
+        let note = if self.agent_ready {
+            String::new()
+        } else if profile.is_some() {
+            "Session loaded read-only — start the profile to continue the conversation.".to_string()
+        } else {
+            "Session loaded read-only — its profile no longer exists.".to_string()
+        };
+        self.agent_error.clear();
+        let mut spawn_error: Option<String> = None;
+        if self.agent_ready {
+            if let Err(e) = self.spawn_agent_session() {
+                spawn_error = Some(format!("Cannot start the agent session: {e}"));
+                self.agent_ready = false;
+            }
+        }
+        self.agent_error = spawn_error.unwrap_or_default();
+        for app in self.agent_apps() {
+            app.set_agent_unavailable_note(note.clone().into());
+            app.set_agent_input("".into());
+            app.set_agent_error(self.agent_error.clone().into());
+            app.set_agent_streaming(false);
+            app.set_agent_status(
+                if self.agent_ready { "Ready" } else if self.agent_error.is_empty() { "Read only" } else { "Error" }.into(),
+            );
+        }
+        self.refresh_agent_header();
+        self.push_agent_meta_ui();
+        self.push_agent_bubbles();
+        self.refresh_agent_sessions_list();
+        self.update_agent_controls();
+    }
+
+    fn close_agent_thinking(&mut self, scope: &str, state: &str) {
+        for b in self.agent_bubbles.iter_mut() {
+            if b.kind == "thinking" && b.state == "streaming" && b.scope == scope {
+                b.state = state.into();
+            }
+        }
+    }
+
+    fn close_agent_assistant(&mut self, scope: &str, state: &str) {
+        for b in self.agent_bubbles.iter_mut() {
+            if b.kind == "assistant" && b.state == "streaming" && b.scope == scope {
+                b.state = state.into();
+            }
+        }
+    }
+
+    fn agent_thinking_idx(&self, scope: &str) -> Option<usize> {
+        self.agent_bubbles
+            .iter()
+            .rposition(|b| b.kind == "thinking" && b.state == "streaming" && b.scope == scope)
+    }
+
+    fn find_agent_tool(&self, key: &str) -> Option<usize> {
+        self.agent_tool_ids
+            .iter()
+            .rev()
+            .find(|(id, _)| id == key)
+            .map(|(_, idx)| *idx)
+    }
+
+    fn agent_assistant_idx(&self, scope: &str) -> Option<usize> {
+        self.agent_bubbles
+            .iter()
+            .rposition(|b| b.kind == "assistant" && b.state == "streaming" && b.scope == scope)
+    }
+
+    fn on_agent_tick(&mut self) {
+        let Some(session) = self.agent_session.as_ref() else {
+            self.agent_timer.stop();
+            return;
+        };
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match session.try_recv() {
+                Ok(ev) => events.push(ev),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        for event in events {
+            if self.agent_session.is_none() {
+                break;
+            }
+            match event {
+                AgentEvent::TextDelta { text, scope } => {
+                    // Text ends the current thinking step; later reasoning opens a new block.
+                    self.close_agent_thinking(&scope, "done");
+                    let idx = match self.agent_assistant_idx(&scope) {
+                        Some(idx) => idx,
+                        None => {
+                            let mut b = Self::agent_bubble("assistant", "", "");
+                            b.scope = scope.clone().into();
+                            self.agent_bubbles.push(b);
+                            self.agent_bubbles.len() - 1
+                        }
+                    };
+                    let mut t = self.agent_bubbles[idx].text.to_string();
+                    t.push_str(&text);
+                    self.agent_bubbles[idx].text = t.into();
+                }
+                AgentEvent::ThinkingDelta { text, scope } => {
+                    // Each reasoning phase is its own chronological block, closed by text,
+                    // a tool call, or the end of the turn.
+                    let idx = match self.agent_thinking_idx(&scope) {
+                        Some(idx) => idx,
+                        None => {
+                            let mut b = Self::agent_bubble("thinking", "", "");
+                            b.state = "streaming".into();
+                            b.scope = scope.clone().into();
+                            b.thinking_label = "0 chars".into();
+                            self.agent_bubbles.push(b);
+                            self.agent_bubbles.len() - 1
+                        }
+                    };
+                    let mut t = self.agent_bubbles[idx].text.to_string();
+                    t.push_str(&text);
+                    let label = format!("{} chars", t.chars().count());
+                    self.agent_bubbles[idx].text = t.into();
+                    self.agent_bubbles[idx].thinking_label = label.into();
+                }
+                AgentEvent::ToolCallStarted { id, name, scope } => {
+                    self.close_agent_thinking(&scope, "done");
+                    self.close_agent_assistant(&scope, "done");
+                    let mut bubble = Self::agent_bubble("tool", &name.to_ascii_uppercase(), "");
+                    bubble.state = "running".into();
+                    bubble.detail = "arguments: ".into();
+                    bubble.summary = "…".into();
+                    bubble.scope = scope.into();
+                    self.agent_bubbles.push(bubble);
+                    let idx = self.agent_bubbles.len() - 1;
+                    self.agent_tool_ids.push((id, idx));
+                }
+                AgentEvent::ToolCallArgsDelta { id, delta, .. } => {
+                    if let Some(idx) = self.find_agent_tool(&id) {
+                        let mut d = self.agent_bubbles[idx].detail.to_string();
+                        d.push_str(&delta);
+                        if self.agent_bubbles[idx].summary == "…" || self.agent_bubbles[idx].state == "running" {
+                            let raw = d.strip_prefix("arguments: ").unwrap_or(&d);
+                            let raw = truncate_chars(raw.trim(), 70);
+                            self.agent_bubbles[idx].summary = raw.into();
+                        }
+                        self.agent_bubbles[idx].detail = d.into();
+                    }
+                }
+                AgentEvent::ToolCallReady { id, call_id, name, arguments, scope } => {
+                    let idx = self.find_agent_tool(&id).or_else(|| {
+                        let mut bubble = Self::agent_bubble("tool", &name.to_ascii_uppercase(), "");
+                        bubble.state = "running".into();
+                        bubble.scope = scope.into();
+                        self.agent_bubbles.push(bubble);
+                        Some(self.agent_bubbles.len() - 1)
+                    });
+                    if let Some(idx) = idx {
+                        self.agent_bubbles[idx].title = name.to_ascii_uppercase().into();
+                        self.agent_bubbles[idx].summary = tool_summary(&arguments).into();
+                        self.agent_bubbles[idx].detail = format!("arguments: {arguments}").into();
+                        self.agent_tool_ids.push((call_id, idx));
+                    }
+                }
+                AgentEvent::ToolResult { call_id, name, output, is_error, .. } => {
+                    let idx = self.find_agent_tool(&call_id).or_else(|| {
+                        self.agent_bubbles
+                            .iter()
+                            .rposition(|b| b.kind == "tool" && b.state == "running" && (b.title.eq_ignore_ascii_case(&name) || b.title.is_empty()))
+                    });
+                    if let Some(idx) = idx {
+                        let out = truncate_chars(&output, 6000);
+                        let mut d = self.agent_bubbles[idx].detail.to_string();
+                        if !d.is_empty() {
+                            d.push_str("\n→ ");
+                        } else {
+                            d.push_str("→ ");
+                        }
+                        d.push_str(&out);
+                        self.agent_bubbles[idx].detail = d.into();
+                        self.agent_bubbles[idx].state = if is_error { "error".into() } else { "ok".into() };
+                    }
+                    if name == "task" {
+                        for b in self.agent_bubbles.iter_mut() {
+                            if b.scope != "" && (b.kind == "thinking" || b.kind == "assistant") && b.state == "streaming" {
+                                b.state = "done".into();
+                            }
+                        }
+                    }
+                }
+                AgentEvent::ApprovalRequest { id, tool, summary, detail, scope } => {
+                    self.close_agent_thinking(&scope, "done");
+                    let mut b = Self::agent_bubble("approval", &tool, &summary);
+                    b.id = id.into();
+                    b.detail = detail.into();
+                    b.state = "pending".into();
+                    b.scope = scope.into();
+                    self.agent_bubbles.push(b);
+                }
+                AgentEvent::Question { id, prompt, options, scope } => {
+                    self.close_agent_thinking(&scope, "done");
+                    let mut b = Self::agent_bubble("question", "ask_user", &prompt);
+                    b.id = id.clone().into();
+                    b.detail = options.join(", ").into();
+                    b.state = "pending".into();
+                    b.scope = scope.into();
+                    self.agent_bubbles.push(b);
+                    self.agent_pending_question = Some(id);
+                    self.agent_question_text = prompt;
+                    self.agent_question_options = options.join(", ");
+                    self.agent_question_input.clear();
+                }
+                AgentEvent::TurnDone { text, cancelled } => {
+                    let end_state = if cancelled { "cancelled" } else { "done" };
+                    let final_idx = self.agent_assistant_idx("");
+                    if let Some(idx) = final_idx {
+                        if !text.is_empty() {
+                            self.agent_bubbles[idx].text = text.into();
+                        }
+                    }
+                    for b in self.agent_bubbles.iter_mut() {
+                        if (b.kind == "assistant" || b.kind == "thinking") && b.state == "streaming" {
+                            b.state = end_state.into();
+                        }
+                        if (b.kind == "approval" || b.kind == "question") && b.state == "pending" {
+                            b.state = "cancelled".into();
+                        }
+                    }
+                    self.agent_turn_active = false;
+                    self.agent_pending_question = None;
+                    self.agent_question_text.clear();
+                    self.agent_question_options.clear();
+                    self.agent_question_input.clear();
+                    if let Some(session) = &self.agent_session {
+                        if let Some(h) = session.history_json() {
+                            self.agent_history_snapshot = Some(h);
+                        }
+                    }
+                    self.agent_timer.stop();
+                    for app in self.agent_apps() {
+                        app.set_agent_streaming(false);
+                        app.set_agent_status(if cancelled { "Stopped" } else { "Ready" }.into());
+                    }
+                    self.persist_agent_session();
+                }
+                AgentEvent::Error { message } => {
+                    self.agent_error = message.clone();
+                    let mut bubble = Self::agent_bubble("error", "", &message);
+                    bubble.state = "error".into();
+                    self.agent_bubbles.push(bubble);
+                }
+            }
+        }
+        if disconnected && self.agent_session.is_some() {
+            self.agent_session = None;
+            self.agent_timer.stop();
+            self.agent_turn_active = false;
+            for b in self.agent_bubbles.iter_mut() {
+                if (b.kind == "assistant" || b.kind == "thinking") && b.state == "streaming" {
+                    b.state = "cancelled".into();
+                }
+            }
+            let message = "The agent worker closed unexpectedly.".to_string();
+            self.agent_error = message.clone();
+            let mut bubble = Self::agent_bubble("error", "", &message);
+            bubble.state = "error".into();
+            self.agent_bubbles.push(bubble);
+            for app in self.agent_apps() {
+                app.set_agent_error(message.clone().into());
+                app.set_agent_status("Error".into());
+            }
+        }
+        for app in self.agent_apps() {
+            app.set_agent_error(self.agent_error.clone().into());
+        }
+        self.push_agent_meta_ui();
+        self.push_agent_bubbles();
+        self.update_agent_controls();
+    }
+
+    fn sync_agent_availability(&mut self) {
+        if self.agent_target.is_none() {
+            return;
+        }
+        if self.agent_target_running() {
+            if self.agent_ready {
+                return;
+            }
+            self.agent_ready = true;
+            self.agent_error.clear();
+            if self.agent_session.is_none() {
+                let _ = self.spawn_agent_session();
+            }
+            for app in self.agent_apps() {
+                app.set_agent_ready(true);
+                app.set_agent_unavailable_note("".into());
+                app.set_agent_error("".into());
+                app.set_agent_status("Ready".into());
+            }
+            self.update_agent_controls();
+            return;
+        }
+        if !self.agent_ready {
+            return;
+        }
+        self.agent_ready = false;
+        self.agent_turn_active = false;
+        let had_session = self.agent_session.take().is_some();
+        if had_session {
+            self.agent_timer.stop();
+            for b in self.agent_bubbles.iter_mut() {
+                if (b.kind == "assistant" || b.kind == "thinking") && b.state == "streaming" {
+                    b.state = "cancelled".into();
+                    b.thinking_streaming = false;
+                }
+                if (b.kind == "approval" || b.kind == "question") && b.state == "pending" {
+                    b.state = "cancelled".into();
+                }
+            }
+            self.agent_pending_question = None;
+            self.agent_question_text.clear();
+            self.agent_question_options.clear();
+            self.agent_question_input.clear();
+            self.push_agent_meta_ui();
+            self.push_agent_bubbles();
+            self.persist_agent_session();
+        }
+        let name = self.agent_target.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+        let note = format!(
+            "The profile \"{name}\" stopped — agent is disabled. Restart the profile and reopen Agent."
+        );
+        for app in self.agent_apps() {
+            app.set_agent_ready(false);
+            app.set_agent_streaming(false);
+            app.set_agent_can_send(false);
+            app.set_agent_unavailable_note(note.clone().into());
+            app.set_agent_status("Profile not running".into());
         }
     }
 
@@ -4488,6 +5641,34 @@ fn register_callbacks_on(ctl: &Rc<RefCell<Controller>>, actions: &Actions) {
     }
     simple!(on_chat_tick, on_chat_tick);
 
+    // Agent (D5)
+    simple!(on_open_agent, on_open_agent);
+    simple!(on_agent_close, on_agent_close);
+    simple!(on_agent_new, on_agent_new);
+    simple!(on_agent_send, on_agent_send);
+    simple!(on_agent_stop, on_agent_stop);
+    with_str!(on_agent_input_edited, on_agent_input_edited);
+    simple!(on_agent_tick, on_agent_tick);
+    {
+        let c = Rc::clone(ctl);
+        actions.on_agent_approval(move |id: SharedString, decision: SharedString| {
+            c.borrow_mut().on_agent_approval(id.to_string(), decision.to_string());
+        });
+    }
+    simple!(on_agent_answer_question, on_agent_answer_question);
+    with_str!(on_agent_question_input_edited, on_agent_question_input_edited);
+    {
+        let c = Rc::clone(ctl);
+        actions.on_agent_terminal_toggled(move |enabled: bool| {
+            c.borrow_mut().on_agent_terminal_toggled(enabled);
+        });
+    }
+    simple!(on_agent_approval_cycle, on_agent_approval_cycle);
+    with_str!(on_agent_session_selected, on_agent_session_selected);
+    with_str!(on_agent_session_title_edited, on_agent_session_title_edited);
+    simple!(on_agent_session_rename, on_agent_session_rename);
+    simple!(on_agent_session_delete, on_agent_session_delete);
+
     // Confirm dialog
     simple!(on_confirm_accepted, on_confirm_accepted);
     simple!(on_confirm_cancelled, on_confirm_cancelled);
@@ -4496,6 +5677,51 @@ fn register_callbacks_on(ctl: &Rc<RefCell<Controller>>, actions: &Actions) {
 impl Controller {
     fn on_quit_app(&mut self) {
         let _ = slint::quit_event_loop();
+    }
+}
+
+fn tool_summary(arguments: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(arguments) {
+        for key in ["path", "command", "question", "pattern", "url"] {
+            if let Some(s) = v.get(key).and_then(|x| x.as_str()).filter(|s| !s.trim().is_empty()) {
+                return truncate_chars(s.trim(), 90);
+            }
+        }
+        if v.get("prompt").is_some() {
+            let preset = v.get("preset").and_then(|x| x.as_str()).unwrap_or("worker");
+            let prompt = v.get("prompt").and_then(|x| x.as_str()).unwrap_or("");
+            return truncate_chars(&format!("[{preset}] {prompt}"), 90);
+        }
+    }
+    truncate_chars(arguments.trim(), 90)
+}
+
+fn format_date(secs: u64) -> String {
+    if secs == 0 {
+        return "—".to_string();
+    }
+    let days = (secs / 86_400) as i64;
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max).collect();
+        out.push_str("\n[output truncated]");
+        out
     }
 }
 

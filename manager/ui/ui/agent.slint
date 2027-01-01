@@ -1,0 +1,884 @@
+// Agent window (D5–D8): in-app Rig harness. Session history persists under
+// <workspace>/agent-sessions/ (D8). Approvals and questions suspend the turn until answered.
+import { Theme } from "theme.slint";
+import { App, Actions, AgentBubble } from "state.slint";
+import { AppButton, Notice, Pill, SelectableText, TextArea, TextField, ToggleSwitch } from "widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+
+component ScopeLabel inherits Text {
+    in property <string> scope;
+    visible: root.scope != "";
+    text: "sub-agent · " + root.scope;
+    color: Theme.text-faint;
+    font-size: Theme.font-tiny;
+    font-weight: 600;
+    font-family: Theme.font-mono;
+    overflow: elide;
+}
+
+component AgentBubbleView inherits Rectangle {
+    in property <AgentBubble> bubble;
+    property <bool> expanded: false;
+    property <bool> is-user: root.bubble.kind == "user";
+    property <bool> is-assistant: root.bubble.kind == "assistant";
+    property <bool> is-tool: root.bubble.kind == "tool";
+    property <bool> is-error: root.bubble.kind == "error";
+    property <bool> is-approval: root.bubble.kind == "approval";
+    property <bool> is-question: root.bubble.kind == "question";
+    property <bool> is-thinking: root.bubble.kind == "thinking";
+    property <bool> thinking-live: root.is-thinking && root.bubble.state == "streaming";
+    property <int> dot-phase: 0;
+    property <bool> show-answer: root.is-assistant && (root.bubble.text != "" || root.bubble.state == "streaming");
+    property <bool> tool-ok: root.bubble.state == "ok";
+    property <bool> tool-error: root.bubble.state == "error";
+    property <color> tool-color: root.tool-error ? Theme.danger : (root.tool-ok ? Theme.success : Theme.accent);
+    property <length> content-width: min(root.width, 900px);
+
+    width: 100%;
+    height: col.preferred-height;
+
+    // Animated 3 dots while this thinking step is still in progress.
+    dot-timer := Timer {
+        interval: 280ms;
+        running: root.thinking-live;
+        triggered => { root.dot-phase = Math.mod(root.dot-phase + 1, 3); }
+    }
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 4px;
+
+        col := VerticalLayout {
+            width: 100%;
+            spacing: 4px;
+            alignment: start;
+
+            ScopeLabel { scope: root.bubble.scope; }
+
+            // Chronological thinking step: collapsed by default, click to expand. Shows
+            // three animated dots while the model is still reasoning in this step.
+            if root.is-thinking: VerticalLayout {
+                spacing: 4px;
+
+                Rectangle {
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: think-ta.has-hover ? Theme.bg-elevated : transparent;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: root.expanded ? "▾" : "▸";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-tiny;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.bubble.state == "streaming" ? "Thinking" : "Thought";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        if root.thinking-live: HorizontalLayout {
+                            spacing: 3px;
+                            cross-axis-alignment: center;
+                            Rectangle {
+                                width: 4px;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Theme.text-muted;
+                                opacity: root.dot-phase == 0 ? 1.0 : 0.25;
+                                animate opacity { duration: 160ms; }
+                            }
+                            Rectangle {
+                                width: 4px;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Theme.text-muted;
+                                opacity: root.dot-phase == 1 ? 1.0 : 0.25;
+                                animate opacity { duration: 160ms; }
+                            }
+                            Rectangle {
+                                width: 4px;
+                                height: 4px;
+                                border-radius: 2px;
+                                background: Theme.text-muted;
+                                opacity: root.dot-phase == 2 ? 1.0 : 0.25;
+                                animate opacity { duration: 160ms; }
+                            }
+                        }
+                        Text {
+                            text: root.bubble.thinking_label;
+                            color: Theme.text-faint;
+                            font-size: Theme.font-tiny;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.expanded ? "Hide" : "Show";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-tiny;
+                            vertical-alignment: center;
+                        }
+                    }
+                    think-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: root.expanded ? "Hide thinking" : "Show thinking";
+                        accessible-expandable: true;
+                        accessible-expanded: root.expanded;
+                        accessible-action-default => { root.expanded = !root.expanded; }
+                        clicked => { root.expanded = !root.expanded; }
+                    }
+                }
+
+                if root.expanded: Rectangle {
+                    width: root.content-width;
+                    height: think-text.preferred-height + 18px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-sidebar;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    think-text := SelectableText {
+                        x: 11px;
+                        y: 8px;
+                        width: parent.width - 22px;
+                        height: self.preferred-height;
+                        text: root.bubble.text;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        accessible-label: "Thinking: " + root.bubble.text;
+                    }
+                }
+            }
+
+            // Agent answers are plain text blocks, not chat bubbles.
+            if root.show-answer: VerticalLayout {
+                spacing: 3px;
+                Text {
+                    text: "Agent";
+                    color: Theme.text-faint;
+                    font-size: Theme.font-tiny;
+                    font-weight: 700;
+                }
+                SelectableText {
+                    width: root.content-width;
+                    text: root.bubble.text == "" ? "…" : root.bubble.text;
+                    color: Theme.text;
+                    font-size: Theme.font-body;
+                    accessible-label: "Assistant: " + root.bubble.text;
+                }
+            }
+
+            // User prompts are plain text blocks too.
+            if root.is-user: VerticalLayout {
+                spacing: 3px;
+                Text {
+                    text: "You";
+                    color: Theme.accent;
+                    font-size: Theme.font-tiny;
+                    font-weight: 700;
+                }
+                SelectableText {
+                    width: root.content-width;
+                    text: root.bubble.text;
+                    color: Theme.text;
+                    font-size: Theme.font-body;
+                    accessible-label: "You: " + root.bubble.text;
+                }
+            }
+
+            // Compact inline tool line: "Tool called: READ_FILE path" — green/red by outcome.
+            // Clicking expands the arguments + result details.
+            if root.is-tool: Rectangle {
+                width: root.content-width;
+                height: tool-col.preferred-height;
+                background: transparent;
+
+                tool-col := VerticalLayout {
+                    spacing: 4px;
+
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: tool-ta.has-hover ? Theme.bg-elevated : transparent;
+
+                        HorizontalLayout {
+                            spacing: 7px;
+                            cross-axis-alignment: center;
+
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: root.tool-color;
+                            }
+                            Text {
+                                text: "Tool called: " + root.bubble.title
+                                    + (root.bubble.summary == "" || root.bubble.summary == "…"
+                                        ? (root.bubble.state == "running" ? " …" : "")
+                                        : " " + root.bubble.summary);
+                                color: root.tool-color;
+                                font-size: Theme.font-small;
+                                font-weight: 600;
+                                font-family: Theme.font-mono;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.expanded ? "Hide details" : "Details";
+                                color: Theme.text-faint;
+                                font-size: Theme.font-tiny;
+                                vertical-alignment: center;
+                            }
+                        }
+                        tool-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            accessible-role: button;
+                            accessible-label: "Tool call " + root.bubble.title;
+                            accessible-expandable: true;
+                            accessible-expanded: root.expanded;
+                            accessible-action-default => { root.expanded = !root.expanded; }
+                            clicked => { root.expanded = !root.expanded; }
+                        }
+                    }
+
+                    if root.expanded: Rectangle {
+                        width: parent.width;
+                        height: detail-col.preferred-height;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.bg-panel;
+                        border-width: 1px;
+                        border-color: root.tool-error ? Theme.danger-border : (root.tool-ok ? Theme.success : Theme.border);
+
+                        detail-col := VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 9px;
+                            spacing: 4px;
+                            Text {
+                                text: "Tool called: " + root.bubble.title + " · " + root.bubble.state;
+                                color: root.tool-color;
+                                font-size: Theme.font-small;
+                                font-weight: 700;
+                                font-family: Theme.font-mono;
+                            }
+                            if root.bubble.detail != "": SelectableText {
+                                text: root.bubble.detail;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-small;
+                                font-family: Theme.font-mono;
+                                accessible-label: "Tool detail: " + root.bubble.detail;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.is-approval: Rectangle {
+                width: root.content-width;
+                height: approval-col.preferred-height;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-panel;
+                border-width: 1px;
+                border-color: root.bubble.state == "pending" ? Theme.accent-border : Theme.border;
+
+                approval-col := VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 7px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "approval · " + root.bubble.title;
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            font-weight: 700;
+                            font-family: Theme.font-mono;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Pill {
+                            label: root.bubble.state;
+                            fg: root.bubble.state == "denied" ? Theme.danger
+                                : root.bubble.state == "approved" ? Theme.success : Theme.text-muted;
+                            bg: root.bubble.state == "denied" ? Theme.danger-soft
+                                : root.bubble.state == "approved" ? Theme.success-soft : Theme.neutral-pill-bg;
+                        }
+                    }
+                    Text {
+                        text: root.bubble.text;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                    if root.bubble.detail != "": SelectableText {
+                        text: root.bubble.detail;
+                        color: Theme.text;
+                        font-size: Theme.font-small;
+                        font-family: Theme.font-mono;
+                        accessible-label: "Approval detail: " + root.bubble.detail;
+                    }
+                    if root.bubble.state == "pending": HorizontalLayout {
+                        spacing: 8px;
+                        AppButton {
+                            label: "Allow once";
+                            primary: true;
+                            small: true;
+                            accessible-name: "Allow once";
+                            clicked => { Actions.agent-approval(root.bubble.id, "once"); }
+                        }
+                        AppButton {
+                            label: "Allow for session";
+                            small: true;
+                            accessible-name: "Allow for session";
+                            clicked => { Actions.agent-approval(root.bubble.id, "session"); }
+                        }
+                        AppButton {
+                            label: "Deny";
+                            danger: true;
+                            small: true;
+                            accessible-name: "Deny";
+                            clicked => { Actions.agent-approval(root.bubble.id, "deny"); }
+                        }
+                    }
+                }
+            }
+
+            if root.is-question: Rectangle {
+                width: root.content-width;
+                height: question-col.preferred-height;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-panel;
+                border-width: 1px;
+                border-color: root.bubble.state == "pending" ? Theme.accent-border : Theme.border;
+
+                question-col := VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "question for you";
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            font-weight: 700;
+                            horizontal-stretch: 1;
+                        }
+                        Pill {
+                            label: root.bubble.state;
+                            fg: root.bubble.state == "answered" ? Theme.success : Theme.text-muted;
+                            bg: root.bubble.state == "answered" ? Theme.success-soft : Theme.neutral-pill-bg;
+                        }
+                    }
+                    Text {
+                        text: root.bubble.text;
+                        color: Theme.text;
+                        font-size: Theme.font-body;
+                        wrap: word-wrap;
+                    }
+                    if root.bubble.detail != "": Text {
+                        text: "Suggested: " + root.bubble.detail;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.is-error: Notice {
+                text: root.bubble.text;
+                level: "error";
+            }
+
+            if root.bubble.state == "cancelled": Text {
+                text: "Stopped";
+                color: Theme.text-faint;
+                font-size: Theme.font-tiny;
+            }
+        }
+    }
+}
+
+component SessionRowView inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> active;
+    callback clicked();
+
+    height: 52px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.accent-soft : (ta.has-hover ? Theme.bg-elevated : transparent);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent-border : transparent;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.font-small;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.subtitle;
+            color: Theme.text-faint;
+            font-size: Theme.font-tiny;
+            overflow: elide;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component AgentWindow inherits Window {
+    title: App.agent-title;
+    preferred-width: 1240px;
+    preferred-height: 860px;
+    min-width: 880px;
+    min-height: 600px;
+    background: Theme.bg;
+
+    // Auto-follow only while the user is at the bottom. Scrolling up during generation
+    // pauses following; scrolling back to the bottom resumes it. A short single-shot timer
+    // runs after layout updates instead of continuously fighting the scrollbar.
+    property <bool> follow-bottom: true;
+    property <bool> scroll-pending: false;
+    property <int> seen-scroll-tick: 0;
+    property <bool> streaming-watch: App.agent-streaming;
+    property <int> scroll-tick-watch: App.agent-scroll-tick;
+    property <string> session-watch: App.agent-session-id;
+
+    changed streaming-watch => {
+        if (root.streaming-watch) {
+            root.follow-bottom = true;
+            root.scroll-pending = true;
+        }
+    }
+    changed scroll-tick-watch => {
+        if (root.follow-bottom) {
+            root.scroll-pending = true;
+        }
+    }
+    changed session-watch => {
+        root.follow-bottom = true;
+        root.scroll-pending = true;
+    }
+    auto-scroll-timer := Timer {
+        interval: 30ms;
+        running: root.scroll-pending;
+        triggered => {
+            root.scroll-pending = false;
+            root.seen-scroll-tick = App.agent-scroll-tick;
+            if (root.follow-bottom) {
+                agent-scroll.content-y = max(0px, agent-scroll.content-height - agent-scroll.height);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // ============================== Session history sidebar (D8) ==============================
+        Rectangle {
+            width: 250px;
+            background: Theme.bg-sidebar;
+            clip: true;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 10px;
+                    padding-top: 14px;
+                    padding-bottom: 12px;
+                    spacing: 8px;
+                    Text {
+                        text: "Sessions";
+                        color: Theme.text;
+                        font-size: Theme.font-heading;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Pill {
+                        label: "" + App.agent-sessions.length;
+                        fg: Theme.text-muted;
+                        bg: Theme.neutral-pill-bg;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: sessions-col.preferred-height;
+
+                    sessions-col := VerticalLayout {
+                        width: 100%;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 8px;
+                        padding-bottom: 12px;
+                        spacing: 4px;
+
+                        if App.agent-sessions.length == 0: Text {
+                            text: "No saved sessions yet. Sessions are saved automatically after each turn.";
+                            color: Theme.text-faint;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                        }
+                        for s in App.agent-sessions: SessionRowView {
+                            title: s.title;
+                            subtitle: s.subtitle;
+                            active: s.active;
+                            clicked => { Actions.agent-session-selected(s.id); }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.border; }
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    Text {
+                        text: "Workspace jail · approvals · sub-agents";
+                        color: Theme.text-faint;
+                        font-size: Theme.font-tiny;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.border; }
+
+        // ============================== Main column ==============================
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Header
+            Rectangle {
+                height: 64px;
+                background: Theme.bg-sidebar;
+
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        horizontal-stretch: 1;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: App.agent-profile-name == "" ? "Agent" : App.agent-profile-name;
+                                color: Theme.text;
+                                font-size: Theme.font-heading;
+                                font-weight: 700;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Pill {
+                                label: App.agent-ready ? "running" : "view only";
+                                fg: App.agent-ready ? Theme.success : Theme.danger;
+                                bg: App.agent-ready ? Theme.success-soft : Theme.danger-soft;
+                            }
+                        }
+                        Text {
+                            text: App.agent-profile-subtitle + " · model: " + App.agent-model-label
+                                + " · tools: read_file, list_dir, search_files, write_file, edit_file, ask_user"
+                                + (App.agent-terminal-enabled ? ", terminal" : "") + ", task";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-family: Theme.font-mono;
+                            overflow: elide;
+                        }
+                    }
+
+                    AppButton {
+                        label: "New session";
+                        icon: @image-url("icons/plus.svg");
+                        active: App.agent-messages.length > 0 || App.agent-streaming;
+                        accessible-name: "New agent session";
+                        clicked => { Actions.agent-new(); }
+                    }
+                    AppButton {
+                        label: "Close";
+                        icon: @image-url("icons/close.svg");
+                        ghost: true;
+                        accessible-name: "Close agent";
+                        clicked => { Actions.agent-close(); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // Session title + policy bar (D6/D8)
+            Rectangle {
+                height: title-row.preferred-height + 16px;
+                background: Theme.bg;
+
+                title-row := VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        TextField {
+                            horizontal-stretch: 1;
+                            text <=> App.agent-session-title;
+                            placeholder: "Session title (auto from first prompt)";
+                            accessible-name: "Session title";
+                            edited(t) => { Actions.agent-session-title-edited(t); }
+                        }
+                        AppButton {
+                            label: "Rename";
+                            small: true;
+                            active: App.agent-session-id != "";
+                            accessible-name: "Rename session";
+                            clicked => { Actions.agent-session-rename(); }
+                        }
+                        AppButton {
+                            label: "Delete";
+                            small: true;
+                            danger: true;
+                            active: App.agent-session-id != "";
+                            accessible-name: "Delete session";
+                            clicked => { Actions.agent-session-delete(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Policy";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "Terminal";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-small;
+                        }
+                        ToggleSwitch {
+                            checked: App.agent-terminal-enabled;
+                            accessible-name: "Enable terminal tool";
+                            toggled(v) => { Actions.agent-terminal-toggled(v); }
+                        }
+                        AppButton {
+                            label: "Approvals: " + App.agent-approval-mode;
+                            small: true;
+                            ghost: true;
+                            accessible-name: "Cycle approval mode";
+                            clicked => { Actions.agent-approval-cycle(); }
+                        }
+                        Text {
+                            text: App.agent-approval-mode == "conservative"
+                                ? "asks for writes and terminal"
+                                : (App.agent-approval-mode == "ask always" ? "asks before every tool" : "allows all tools without asking");
+                            color: Theme.text-faint;
+                            font-size: Theme.font-tiny;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // Timeline
+            agent-scroll := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(timeline.preferred-height, self.height);
+                scrolled => {
+                    root.follow-bottom = agent-scroll.content-y + agent-scroll.height
+                        >= agent-scroll.content-height - 32px;
+                }
+
+                timeline := VerticalLayout {
+                    width: 100%;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    spacing: 14px;
+                    alignment: start;
+
+                    if App.agent-messages.length == 0 && !App.agent-streaming: VerticalLayout {
+                        padding-top: 56px;
+                        padding-left: 32px;
+                        padding-right: 32px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Agent harness powered by Rig";
+                            color: Theme.text;
+                            font-size: Theme.font-title;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Ask the agent to inspect or change files in the workspace, run approved commands, answer its questions, or delegate work to sub-agents with task. Every tool call and result appears in this timeline. Sessions are saved in agent-sessions/.";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-body;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    for m in App.agent-messages: AgentBubbleView { bubble: m; }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border; }
+
+            // Composer
+            VerticalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
+
+                if App.agent-error != "": Notice {
+                    text: App.agent-error;
+                    level: "error";
+                }
+                if App.agent-unavailable-note != "": Notice {
+                    text: App.agent-unavailable-note;
+                    level: "warning";
+                }
+
+                if App.agent-question-id != "": Rectangle {
+                    height: q-row.preferred-height + 16px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-panel;
+                    border-width: 1px;
+                    border-color: Theme.accent-border;
+
+                    q-row := VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 6px;
+                        Text {
+                            text: "Answer: " + App.agent-question-text;
+                            color: Theme.text;
+                            font-size: Theme.font-small;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        if App.agent-question-options != "": Text {
+                            text: "Suggested: " + App.agent-question-options;
+                            color: Theme.text-muted;
+                            font-size: Theme.font-tiny;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            TextField {
+                                horizontal-stretch: 1;
+                                text <=> App.agent-question-input;
+                                placeholder: "Type your answer…";
+                                accessible-name: "Answer to agent question";
+                                edited(t) => { Actions.agent-question-input-edited(t); }
+                                accepted => { Actions.agent-answer-question(); }
+                            }
+                            AppButton {
+                                label: "Answer";
+                                primary: true;
+                                active: App.agent-question-input != "";
+                                accessible-name: "Send answer";
+                                clicked => { Actions.agent-answer-question(); }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    TextArea {
+                        horizontal-stretch: 1;
+                        height: 82px;
+                        text <=> App.agent-input;
+                        active: App.agent-ready && App.agent-question-id == "";
+                        submit-on-modifier-enter: App.agent-can-send;
+                        submit-requested => { Actions.agent-send(); }
+                        placeholder: App.agent-ready
+                            ? "Ask the agent…  (⌘/Ctrl+Enter to send)"
+                            : "Agent is disabled — the profile is not running (read-only history).";
+                        accessible-name: "Agent message";
+                        edited(t) => { Actions.agent-input-edited(t); }
+                    }
+
+                    VerticalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        if App.agent-streaming: AppButton {
+                            label: "Stop";
+                            icon: @image-url("icons/close.svg");
+                            danger: true;
+                            active: true;
+                            accessible-name: "Stop agent";
+                            clicked => { Actions.agent-stop(); }
+                        }
+                        if !App.agent-streaming: AppButton {
+                            label: "Send";
+                            icon: @image-url("icons/up.svg");
+                            primary: true;
+                            active: App.agent-can-send && App.agent-question-id == "";
+                            accessible-name: "Send to agent";
+                            clicked => { Actions.agent-send(); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: App.agent-status;
+                    color: Theme.text-faint;
+                    font-size: Theme.font-tiny;
+                }
+            }
+        }
+    }
+}

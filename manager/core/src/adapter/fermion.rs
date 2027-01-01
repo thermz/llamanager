@@ -908,6 +908,10 @@ impl Adapter for FermionAdapter {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn match_process_argv(
         &self,
         executable: &Path,

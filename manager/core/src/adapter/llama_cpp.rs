@@ -776,6 +776,10 @@ impl Adapter for LlamaCppAdapter {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn parse_launch_spec(&self, argv: &[String], cwd: Option<&Path>) -> Result<LaunchSpec, ParseError> {
         self.parse_argv(argv, cwd)
     }

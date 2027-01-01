@@ -21,6 +21,7 @@
 //! * [`model`], [`slug`](slug), [`validation`], [`atomic`] – data model and helpers.
 
 pub mod adapter;
+pub mod agent_store;
 pub mod atomic;
 pub mod bootstrap;
 pub mod chat;

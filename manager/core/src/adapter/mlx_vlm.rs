@@ -447,6 +447,10 @@ impl Adapter for MlxVlmAdapter {
         true
     }
 
+    fn supports_tools(&self) -> bool {
+        true
+    }
+
     fn match_process_argv(
         &self,
         executable: &Path,

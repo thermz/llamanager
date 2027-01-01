@@ -12,6 +12,8 @@
 /profiles/
 /system-prompts/
 /settings.json
+/agents/
+/agent-sessions/
 
 # Runtime artifacts
 /logs/

@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>llamanager · Architettura agentica — AS IS vs TO BE</title>
+<style>
+:root{--bg:#05070f;--text:#eaf0ff;--muted:#9eafcc;--line:#8fa3c8;--cyan:#38bdf8;--violet:#a78bfa;--green:#34d399;--amber:#fbbf24;--pink:#f472b6;--red:#fb7185;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;min-height:100vh;overflow-x:hidden;color:var(--text);font-family:var(--sans);font-size:15px;line-height:1.5;background:radial-gradient(1200px 700px at 18% -10%,rgba(124,58,237,.22),transparent 60%),radial-gradient(1000px 600px at 92% 8%,rgba(14,165,233,.17),transparent 60%),linear-gradient(180deg,#05070f 0%,#070b17 45%,#05070f 100%);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+[hidden]{display:none!important}
+::selection{background:rgba(125,211,252,.32);color:#fff}
+.wrap{width:min(1180px,calc(100% - 36px));margin:0 auto}
+.hero,main,.footer{position:relative;z-index:1}
+.svg-defs{position:absolute;width:0;height:0;overflow:hidden}
+code{font-family:var(--mono);font-size:.88em;color:#dbe7ff;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);padding:1px 5px;border-radius:5px}
+
+/* aurora + glass */
+.aurora{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+.aurora::after{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.028) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.028) 1px,transparent 1px);background-size:56px 56px;-webkit-mask-image:radial-gradient(ellipse at 50% 20%,#000 0%,transparent 72%);mask-image:radial-gradient(ellipse at 50% 20%,#000 0%,transparent 72%)}
+.blob{position:absolute;border-radius:50%;filter:blur(92px);opacity:.52;will-change:transform}
+.b1{width:560px;height:560px;left:-140px;top:-160px;background:radial-gradient(circle at 35% 35%,#7c3aed,transparent 68%);animation:driftA 22s ease-in-out infinite alternate}
+.b2{width:520px;height:520px;right:-120px;top:6%;background:radial-gradient(circle at 50% 50%,#0ea5e9,transparent 66%);animation:driftB 26s ease-in-out infinite alternate}
+.b3{width:500px;height:500px;left:26%;bottom:-240px;background:radial-gradient(circle at 50% 50%,#0f766e,transparent 66%);opacity:.4;animation:driftC 30s ease-in-out infinite alternate}
+@keyframes driftA{to{transform:translate3d(120px,80px,0) scale(1.16)}}
+@keyframes driftB{to{transform:translate3d(-110px,70px,0) scale(1.12)}}
+@keyframes driftC{to{transform:translate3d(80px,-90px,0) scale(1.18)}}
+@keyframes hue{to{background-position:220% center}}
+@keyframes pulse{50%{opacity:.4;transform:scale(.82)}}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes flowdash{to{stroke-dashoffset:-24}}
+.glass{background:linear-gradient(155deg,rgba(19,27,49,.74),rgba(9,14,28,.62));border:1px solid rgba(255,255,255,.11);box-shadow:0 24px 70px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.07);-webkit-backdrop-filter:blur(18px) saturate(140%);backdrop-filter:blur(18px) saturate(140%)}
+
+/* hero */
+.topline{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding:22px 0 0}
+.brand{display:inline-flex;align-items:center;gap:10px;font-size:14px;font-weight:700;letter-spacing:-.01em;color:#f6f8ff}
+.brand-mark{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(135deg,rgba(56,189,248,.22),rgba(167,139,250,.28));border:1px solid rgba(125,211,252,.45);box-shadow:0 0 24px rgba(56,189,248,.22),inset 0 1px 0 rgba(255,255,255,.25);flex:none}
+.brand-mark svg{width:19px;height:19px;display:block}
+.brand small{font-size:11.5px;font-weight:500;letter-spacing:.04em;color:var(--muted);margin-left:2px}
+.offline-pill{display:inline-flex;align-items:center;gap:7px;font:600 10.5px var(--mono);letter-spacing:.07em;color:#a9b8d4;padding:6px 10px;border:1px solid rgba(255,255,255,.1);border-radius:999px;background:rgba(255,255,255,.035)}
+.offline-pill i{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);animation:pulse 2.4s ease-in-out infinite}
+.hero h1{margin:40px 0 14px;max-width:1060px;font-size:clamp(2.1rem,5vw,3.9rem);line-height:1.04;letter-spacing:-.045em;font-weight:800;text-wrap:balance}
+.grad{background:linear-gradient(100deg,#7dd3fc 0%,#a78bfa 42%,#f0abfc 72%,#7dd3fc 100%);background-size:220% auto;-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:hue 9s linear infinite}
+@supports not ((-webkit-background-clip:text) or (background-clip:text)){.grad{color:#c4b5fd;-webkit-text-fill-color:currentColor}}
+.subtitle{margin:0;max-width:800px;color:#b4c1dc;font-size:clamp(14px,1.6vw,16.5px);line-height:1.65}
+.modebar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:820px;margin:28px 0 0;padding:8px;border-radius:22px;background:rgba(8,12,25,.64);border:1px solid rgba(255,255,255,.12);box-shadow:0 18px 50px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.06);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+.mode-btn{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px 14px 11px;border:1px solid transparent;border-radius:15px;background:transparent;color:#a9b7d4;font:inherit;text-align:left;cursor:pointer;overflow:hidden;transition:background .25s ease,border-color .25s ease,transform .25s ease,box-shadow .25s ease}
+.mode-btn strong{font-size:14px;letter-spacing:.055em;color:#dfe7fa;white-space:nowrap}
+.mode-btn small{font-size:11px;color:#8fa0c0}
+.mode-btn:hover{background:rgba(255,255,255,.055);color:#fff;transform:translateY(-1px)}
+.mode-btn[aria-selected="true"]{background:linear-gradient(135deg,rgba(56,189,248,.2),rgba(167,139,250,.24));border-color:rgba(125,211,252,.48);box-shadow:0 12px 34px rgba(76,201,240,.18),inset 0 1px 0 rgba(255,255,255,.12)}
+.mode-btn[aria-selected="true"] strong{color:#fff}
+.mode-btn[aria-selected="true"]::after{content:"";position:absolute;left:14px;right:14px;bottom:0;height:2px;border-radius:2px 2px 0 0;background:linear-gradient(90deg,#38bdf8,#a78bfa);box-shadow:0 0 12px #38bdf8}
+.mode-btn:focus-visible{outline:2px solid #7dd3fc;outline-offset:3px}
+.dati-block{margin-top:18px}
+.dati-label{margin:0 0 8px;font:700 9.5px var(--mono);letter-spacing:.15em;text-transform:uppercase;color:#8ea0c2}
+.data-strip{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.stat{padding:11px 14px;border-radius:14px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.09);min-width:0}
+.stat span{display:block;font:700 9.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:#8ea0c2}
+.stat strong{display:block;margin-top:3px;color:#f4f8ff;font-size:15px;letter-spacing:-.01em;white-space:nowrap}
+.tools-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:10px 0 0;font-size:11.5px;color:#94a6c7;line-height:1.6}
+.tools-line span{font:700 9.5px var(--mono);letter-spacing:.11em;text-transform:uppercase;color:#8ea0c2}
+.tools-line code{padding:3px 8px;line-height:1.7;font-size:10.5px;color:#c6d5f0;background:rgba(255,255,255,.035)}
+
+/* legend + section headers */
+.legend{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:14px;padding:12px 16px;border-radius:16px;font-size:12px;color:#b9c6df}
+.legend-title{font:700 9.5px var(--mono);text-transform:uppercase;letter-spacing:.14em;color:#8ea0c2}
+.legend-item{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.sw{width:13px;height:13px;border-radius:4px;display:inline-block;border:1px solid transparent;flex:none}
+.sw.crate{background:rgba(167,139,250,.25);border-color:rgba(167,139,250,.85)}
+.sw.front{background:rgba(56,189,248,.22);border-color:rgba(56,189,248,.9)}
+.sw.domain{background:rgba(52,211,153,.2);border-color:rgba(52,211,153,.9)}
+.sw.engine{background:rgba(251,191,36,.2);border-color:rgba(251,191,36,.9)}
+.sw.data{background:rgba(244,114,182,.2);border-color:rgba(244,114,182,.9)}
+.sw.bridge{background:linear-gradient(135deg,rgba(56,189,248,.32),rgba(167,139,250,.38));border-color:rgba(125,211,252,.75)}
+.ln{position:relative;display:inline-block;width:26px;height:0;border-top:2px solid var(--line);flex:none}
+.ln::after{content:"";position:absolute;right:-1px;top:-4px;width:6px;height:6px;border-top:2px solid var(--line);border-right:2px solid var(--line);transform:rotate(45deg)}
+.ln.leak{border-top-style:dashed;border-top-color:var(--red)}
+.ln.leak::after{border-color:var(--red)}
+.noscript{margin:14px 0 0;padding:12px 14px;border-radius:14px;border:1px solid rgba(251,191,36,.28);background:rgba(251,191,36,.08);color:#fde68a;font-size:12.5px;line-height:1.5}
+.view-panel{margin-top:24px}
+.view-panel.reveal{animation:rise .45s cubic-bezier(.2,.8,.25,1) both}
+.section-head{margin:0 0 10px}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;margin:0 0 8px;font:700 10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#8bd8ff}
+.eyebrow::before{content:"";width:18px;height:1px;background:currentColor;opacity:.7}
+h2{margin:0 0 8px;font-size:clamp(1.55rem,3vw,2.2rem);line-height:1.1;letter-spacing:-.03em;color:#f7f9ff}
+h2 span{color:#a9b8d8;font-weight:600}
+.lead{margin:0;max-width:880px;color:#aab8d4;font-size:14px;line-height:1.62}
+.callouts{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 16px}
+.callout{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border:1px solid;border-radius:999px;font-size:12px;font-weight:600;line-height:1.35}
+.callout i{width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 10px currentColor;flex:none}
+.callout.good{color:#bbf7d0;background:rgba(52,211,153,.075);border-color:rgba(52,211,153,.24)}
+.callout.debt{color:#fecdd3;background:rgba(251,113,133,.08);border-color:rgba(251,113,133,.26)}
+.callout.warn{color:#fde68a;background:rgba(251,191,36,.075);border-color:rgba(251,191,36,.24)}
+.callout.todo{color:#bfdbfe;background:rgba(96,165,250,.08);border-color:rgba(96,165,250,.26)}
+
+/* diagrams */
+.diagram-card{margin:0;padding:14px 16px;border-radius:24px;overflow:hidden}
+.diagram-scroll{overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;padding-bottom:4px;scrollbar-width:thin;scrollbar-color:rgba(143,163,200,.4) transparent}
+.diagram-scroll svg{display:block;width:100%;min-width:980px;height:auto}
+.diagram-hint{display:flex;justify-content:space-between;gap:6px 16px;flex-wrap:wrap;margin:6px 4px 10px;color:#8ea0c2;font-size:11px;line-height:1.45}
+.diagram-hint span:first-child{color:#a9b8d4}
+.node-detail{display:flex;align-items:flex-start;gap:12px;min-height:68px;padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.085);transition:border-color .25s ease,background .25s ease}
+.diagram-scroll.has-active ~ .node-detail{border-color:rgba(125,211,252,.32);background:rgba(56,189,248,.06)}
+.detail-kicker{flex:0 0 100px;padding-top:3px;font:700 9.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:#7dd3fc}
+.node-detail strong{display:block;color:#f4f8ff;font-size:13.5px;letter-spacing:-.01em}
+.node-detail p{margin:3px 0 0;color:#a9b8d4;font-size:12px;line-height:1.55}
+
+/* svg primitives */
+.n-title{font:700 16px var(--sans);fill:#f5f8ff;letter-spacing:-.01em}
+.n-tag{font:700 9.5px var(--mono);fill:#9eafcc;letter-spacing:.07em;text-transform:uppercase}
+.n-sub{font:500 12.3px var(--sans);fill:#bdc9e2}
+.n-strong{fill:#f2f6ff;font-weight:700}
+.n-mono{font:500 11.5px var(--mono);fill:#aebbd6}
+.n-small{font:500 11px var(--sans);fill:#95a6c6}
+.n-ok{fill:#86efac}
+.n-warn{fill:#fda4af}
+.edge-label{font:700 10px var(--sans);fill:#b8c6e0}
+.edge-label.leak{fill:#fda4af}
+.edge-label.chat{fill:#f9a8d4}
+.edge-label.direct{fill:#7dd3fc}
+.edge{fill:none;stroke:#8fa3c8;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.92}
+.edge.leak{stroke:var(--red);stroke-dasharray:6 6}
+.edge.chat{stroke:var(--pink)}
+.edge.direct{stroke:var(--cyan);stroke-dasharray:2 6}
+.edge.flow{stroke-dasharray:4 8;animation:flowdash 1.8s linear infinite}
+.edge.rig-edge{stroke:rgba(251,191,36,.85);opacity:.9}
+.node{cursor:pointer;outline:none;transition:opacity .25s ease}
+.node .node-bg{stroke-width:1.4;transition:stroke-width .25s ease,filter .25s ease,fill .25s ease}
+.node.crate{--glow:#a78bfa}.node.front{--glow:#38bdf8}.node.domain{--glow:#34d399}.node.engine{--glow:#fbbf24}.node.data{--glow:#f472b6}.node.bridge{--glow:#7dd3fc}
+.node.crate .node-bg{fill:rgba(167,139,250,.085);stroke:rgba(167,139,250,.72)}
+.node.front .node-bg{fill:rgba(56,189,248,.085);stroke:rgba(56,189,248,.72)}
+.node.domain .node-bg{fill:rgba(52,211,153,.08);stroke:rgba(52,211,153,.7)}
+.node.engine .node-bg{fill:rgba(251,191,36,.085);stroke:rgba(251,191,36,.75)}
+.node.data .node-bg{fill:rgba(244,114,182,.08);stroke:rgba(244,114,182,.7)}
+.node.bridge .node-bg{fill:rgba(76,201,240,.075);stroke:rgba(167,139,250,.85)}
+.node:hover .node-bg,.node:focus .node-bg,.node.is-active .node-bg{fill:rgba(255,255,255,.1);stroke-width:2.3;filter:drop-shadow(0 0 10px var(--glow))}
+.node:focus-visible .node-bg{stroke:#fff;stroke-width:2.6}
+.diagram-scroll.has-active .node:not(.is-active){opacity:.38}
+.node text{pointer-events:none;user-select:none}
+.inner-rig .box{fill:rgba(251,191,36,.075);stroke:rgba(251,191,36,.42);stroke-width:1.1}
+.inner-debt .box{fill:rgba(251,113,133,.075);stroke:rgba(251,113,133,.48);stroke-width:1.1;stroke-dasharray:4 4}
+.inner-ok .box{fill:rgba(52,211,153,.065);stroke:rgba(52,211,153,.36);stroke-width:1.1}
+
+/* compare view */
+.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
+.compare-card{padding:20px 20px 18px;border-radius:22px;min-width:0}
+.compare-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:16px}
+.compare-head h3{margin:0 0 6px;font-size:1.02rem;line-height:1.3;letter-spacing:-.015em;color:#f5f8ff}
+.compare-head p{margin:0;color:var(--muted);font-size:12.5px;line-height:1.55}
+.cmp-pill{flex:none;padding:6px 9px;border:1px solid;border-radius:8px;font:800 10px var(--mono);letter-spacing:.1em}
+.cmp-pill.warm{color:#fdba74;border-color:rgba(251,146,60,.45);background:rgba(251,146,60,.1)}
+.cmp-pill.cool{color:#6ee7b7;border-color:rgba(52,211,153,.45);background:rgba(52,211,153,.1)}
+.layer-stack{list-style:none;display:grid;gap:18px;margin:0;padding:0}
+.layer{--c:var(--line);position:relative;display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid rgba(255,255,255,.085);border-left:3px solid var(--c);border-radius:14px;background:rgba(255,255,255,.032)}
+.layer.front{--c:var(--cyan)}.layer.crate{--c:var(--violet)}.layer.bridge{--c:#7dd3fc}.layer.engine{--c:var(--amber)}.layer.domain{--c:var(--green)}.layer.data{--c:var(--pink)}
+.layer + .layer::before{content:"↓";position:absolute;left:17px;top:-17px;color:#8296b8;font-size:12px;line-height:1}
+.layer-tag{flex:0 0 64px;padding-top:3px;font:700 9.5px var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--c)}
+.layer strong{display:block;font-size:13.5px;line-height:1.3;color:#f2f6ff}
+.layer small{display:block;margin-top:3px;color:#9fb0cd;font-size:11.8px;line-height:1.45}
+.layer em{color:#fda4af;font-style:normal;font-weight:700}
+.compare-note{display:flex;align-items:flex-start;gap:8px;margin:16px 0 0;padding:10px 12px;border:1px solid;border-radius:12px;font-size:12px;line-height:1.5}
+.compare-note span{flex:none;margin-top:1px;padding:2px 7px;border-radius:6px;font:700 9.5px var(--mono);letter-spacing:.11em;text-transform:uppercase}
+.debt-note{color:#fecdd3;background:rgba(251,113,133,.08);border-color:rgba(251,113,133,.24)}
+.debt-note span{color:#fda4af;background:rgba(251,113,133,.16)}
+.ok-note{color:#bbf7d0;background:rgba(52,211,153,.07);border-color:rgba(52,211,153,.22)}
+.ok-note span{color:#86efac;background:rgba(52,211,153,.14)}
+
+/* analytics */
+.analytics-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:16px;align-items:stretch;margin-top:24px}
+.chart-card{display:flex;flex-direction:column;min-width:0;padding:20px 22px;border-radius:22px}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.kicker{display:block;margin-bottom:5px;font:700 9.5px var(--mono);letter-spacing:.13em;text-transform:uppercase;color:#8ea0c2}
+.card-head h3{margin:0;font-size:1.1rem;line-height:1.25;letter-spacing:-.02em;color:#f5f8ff}
+.card-head h3 span{font:600 .7em var(--mono);color:#8ea0c2;letter-spacing:0}
+.chart-tag{flex:none;padding:5px 9px;border:1px solid rgba(255,255,255,.1);border-radius:999px;background:rgba(255,255,255,.04);color:#a9b8d8;font:600 10.5px var(--mono);white-space:nowrap}
+.inline-legend{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:10px 0 4px;font-size:11.5px;color:#aab8d4}
+.inline-legend span{display:inline-flex;align-items:center;gap:6px}
+.inline-legend .legend-hint{color:#8ea0c2;font-size:10.8px}
+.lg{display:inline-block;width:18px;height:8px;border-radius:99px}
+.lg.warm{background:linear-gradient(90deg,#f59e0b,#fb7185)}
+.lg.cool{background:linear-gradient(90deg,#22d3ee,#34d399)}
+.score-chart{display:flex;flex-direction:column;margin-top:2px}
+.score-row{display:grid;grid-template-columns:minmax(150px,1.02fr) minmax(0,1.25fr);align-items:center;gap:6px 16px;padding:11px 0;border-bottom:1px solid rgba(255,255,255,.065)}
+.score-row:last-child{border-bottom:0}
+.score-label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:#dbe6fb;font-size:12.5px;font-weight:600;line-height:1.35}
+.not-goal{padding:2px 6px;border:1px solid rgba(251,191,36,.28);border-radius:999px;background:rgba(251,191,36,.1);color:#fcd34d;font:700 8.8px var(--mono);letter-spacing:.08em;text-transform:uppercase;white-space:nowrap}
+.score-bars{display:grid;grid-template-columns:minmax(0,1fr) 24px;align-items:center;row-gap:5px;column-gap:6px}
+.bar-track{height:9px;border-radius:99px;background:rgba(255,255,255,.07);box-shadow:inset 0 1px 2px rgba(0,0,0,.25);overflow:hidden}
+.bar-fill{display:block;width:0;height:100%;border-radius:inherit;transition:width 1.05s cubic-bezier(.22,.8,.25,1)}
+.bar-track.asis .bar-fill{background:linear-gradient(90deg,#f59e0b,#fb7185);box-shadow:0 0 14px rgba(251,113,133,.35)}
+.bar-track.tobe .bar-fill{background:linear-gradient(90deg,#22d3ee,#34d399);box-shadow:0 0 14px rgba(52,211,153,.35)}
+.score-chart.ready .bar-fill{width:var(--v)}
+.bar-value{font:700 11px var(--mono);font-variant-numeric:tabular-nums;text-align:right}
+.bar-value.asis{color:#fdba74}.bar-value.tobe{color:#6ee7b7}
+.score-note{grid-column:1/-1;margin:2px 0 0;padding:7px 10px;border:1px solid rgba(251,191,36,.2);border-radius:9px;background:rgba(251,191,36,.07);color:#fde68a;font-size:11px;line-height:1.45}
+.chart-foot{margin:auto 0 0;padding-top:14px;border-top:1px dashed rgba(255,255,255,.09);color:#aab8d4;font-size:11.5px;line-height:1.55}
+.chart-foot strong{color:#fcd34d;font-weight:700}
+.chart-foot em{color:#fde68a;font-style:normal;font-weight:700}
+.own-block + .own-block{margin-top:14px;padding-top:13px;border-top:1px dashed rgba(255,255,255,.09)}
+.own-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:2px 0 4px;color:#edf3ff;font-size:12.5px;font-weight:700;letter-spacing:.02em}
+.own-head .dot{width:8px;height:8px;border-radius:50%;background:var(--red);box-shadow:0 0 12px rgba(251,113,133,.8);flex:none}
+.own-head.tobe .dot{background:var(--green);box-shadow:0 0 12px rgba(52,211,153,.8)}
+.own-head small{color:#95a6c6;font-size:11.5px;font-weight:500;letter-spacing:0}
+.own-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px;scrollbar-width:thin;scrollbar-color:rgba(143,163,200,.35) transparent}
+.own-svg{display:block;width:100%;min-width:460px;height:auto}
+.own-node rect{fill:rgba(255,255,255,.04);stroke-width:1.3}
+.own-node.front rect{fill:rgba(56,189,248,.085);stroke:rgba(56,189,248,.7)}
+.own-node.engine rect{fill:rgba(251,191,36,.08);stroke:rgba(251,191,36,.7)}
+.own-node.domain rect{fill:rgba(52,211,153,.075);stroke:rgba(52,211,153,.68)}
+.own-node.bridge rect{fill:rgba(76,201,240,.075);stroke:rgba(167,139,250,.82)}
+.own-title{font:700 13.5px var(--sans);fill:#f3f7ff}
+.own-pill{font:700 12px var(--sans);fill:#eaf2ff}
+.own-sub{font:500 10.8px var(--sans);fill:#b7c4dd}
+
+/* takeaways + footer */
+.takeaways{margin-top:26px}
+.take-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:16px}
+.take-card{position:relative;padding:18px 16px 16px;border-radius:18px;overflow:hidden;transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease}
+.take-card::after{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,rgba(56,189,248,.7),rgba(167,139,250,.7),transparent)}
+.take-card:hover{transform:translateY(-3px);border-color:rgba(125,211,252,.35);box-shadow:0 22px 60px rgba(0,0,0,.38),0 0 30px rgba(56,189,248,.08)}
+.take-num{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;margin-bottom:10px;border-radius:10px;background:linear-gradient(135deg,#7dd3fc,#a78bfa);color:#06111f;font:800 10.5px var(--mono);box-shadow:0 0 22px rgba(125,211,252,.28)}
+.take-card:nth-child(2) .take-num{background:linear-gradient(135deg,#fdba74,#fb7185)}
+.take-card:nth-child(3) .take-num{background:linear-gradient(135deg,#6ee7b7,#22d3ee)}
+.take-card:nth-child(4) .take-num{background:linear-gradient(135deg,#c4b5fd,#f0abfc)}
+.take-card h3{margin:0 0 7px;color:#f4f8ff;font-size:13.5px;line-height:1.3;letter-spacing:-.01em}
+.take-card p{margin:0;color:#a7b6d3;font-size:12px;line-height:1.58}
+.footer{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;width:min(1180px,calc(100% - 36px));margin:0 auto;padding:18px 0 34px;border-top:1px solid rgba(255,255,255,.07);color:#7f90b0;font-size:11px;letter-spacing:.02em}
+
+/* responsive */
+@media (max-width:960px){
+  .analytics-grid{grid-template-columns:1fr}
+  .take-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media (max-width:900px){
+  .compare-grid{grid-template-columns:1fr}
+}
+@media (max-width:760px){
+  .hero h1{margin-top:32px}
+  .data-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stat:last-child{grid-column:span 2}
+  .diagram-card{padding:12px 12px 12px;border-radius:20px}
+  .node-detail{flex-wrap:wrap;gap:4px 10px;min-height:0}
+  .detail-kicker{flex-basis:100%}
+  .chart-card{padding:18px 16px;border-radius:20px}
+  .score-row{grid-template-columns:1fr;gap:7px;padding:12px 0}
+  .layer-tag{flex-basis:56px}
+}
+@media (max-width:560px){
+  .wrap,.footer{width:min(100% - 28px,1180px)}
+  .hero h1{margin:30px 0 12px;font-size:clamp(2rem,9.6vw,2.5rem);letter-spacing:-.035em}
+  .modebar{gap:4px;padding:5px;border-radius:18px}
+  .mode-btn{padding:10px 6px;border-radius:13px}
+  .mode-btn strong{font-size:11.8px;letter-spacing:.02em}
+  .mode-btn small{font-size:9px}
+  .stat{padding:10px 11px}
+  .stat strong{font-size:13.5px}
+  .legend{gap:8px 12px;padding:11px 12px}
+  .take-grid{grid-template-columns:1fr}
+  .brand small{display:none}
+  .compare-head{flex-direction:column;gap:8px}
+  .layer{flex-direction:column;gap:4px}
+  .layer-tag{flex-basis:auto}
+  .layer + .layer::before{left:17px}
+  .card-head{flex-wrap:wrap;gap:8px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important;transition-delay:0ms!important;scroll-behavior:auto!important}
+  .aurora .blob,.edge.flow{animation:none!important}
+}
+</style>
+</head>
+<body>
+<div class="aurora" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span></div>
+<svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#8fa3c8"/></marker>
+    <marker id="arrowLeak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#fb7185"/></marker>
+    <marker id="arrowChat" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#f472b6"/></marker>
+    <marker id="arrowDirect" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#38bdf8"/></marker>
+    <marker id="arrowRig" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto"><path d="M0,0 L10,5 L0,10 Z" fill="#fbbf24"/></marker>
+  </defs>
+</svg>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="topline">
+      <div class="brand">
+        <span class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7l6 5-6 5M12 12h6" fill="none" stroke="#bae6fd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="7" r="2" fill="#38bdf8"/><circle cx="6" cy="17" r="2" fill="#a78bfa"/><circle cx="18" cy="12" r="2" fill="#34d399"/></svg></span>
+        <span>llamanager <small>· architecture map</small></span>
+      </div>
+      <span class="offline-pill"><i></i>single file · offline</span>
+    </div>
+    <h1>llamanager · Architettura agentica <span class="grad">— AS IS vs TO BE</span></h1>
+    <p class="subtitle">Mappa interattiva del harness Rig-based: cosa c'è già, dove sono i debiti e come evolve verso un motore condiviso tra GUI e CLI.</p>
+    <div class="modebar" role="tablist" aria-label="Vista architetturale">
+      <button type="button" class="mode-btn" role="tab" id="tab-asis" aria-controls="view-asis" aria-selected="true" tabindex="0" data-view="asis"><strong>AS IS</strong><small>architettura attuale</small></button>
+      <button type="button" class="mode-btn" role="tab" id="tab-tobe" aria-controls="view-tobe" aria-selected="false" tabindex="-1" data-view="tobe"><strong>TO BE</strong><small>proposta target</small></button>
+      <button type="button" class="mode-btn" role="tab" id="tab-compare" aria-controls="view-compare" aria-selected="false" tabindex="-1" data-view="compare"><strong>CONFRONTO</strong><small>lato a lato</small></button>
+    </div>
+    <div class="dati-block">
+      <p class="dati-label">Dati principali</p>
+      <div class="data-strip">
+        <div class="stat"><span>Rig</span><strong>0.47.2</strong></div>
+        <div class="stat"><span>Crate</span><strong>ui · agent · core</strong></div>
+        <div class="stat"><span>Tool</span><strong>8</strong></div>
+        <div class="stat"><span>Sessioni</span><strong>JSON</strong></div>
+        <div class="stat"><span>Runtime</span><strong>3</strong></div>
+      </div>
+      <p class="tools-line"><span>Tool (8)</span><code>read_file · list_dir · search_files · write_file · edit_file · ask_user · terminal · task</code></p>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="legend glass" aria-label="Legenda">
+    <span class="legend-title">Legenda</span>
+    <span class="legend-item"><i class="sw crate"></i>Crate / package</span>
+    <span class="legend-item"><i class="sw front"></i>Front-end</span>
+    <span class="legend-item"><i class="sw domain"></i>Dominio / profili</span>
+    <span class="legend-item"><i class="sw engine"></i>Motore Rig / runtime</span>
+    <span class="legend-item"><i class="sw data"></i>JSON config / dati</span>
+    <span class="legend-item"><i class="sw bridge"></i>Bridge condiviso</span>
+    <span class="legend-item"><i class="ln"></i>Dipendenza</span>
+    <span class="legend-item"><i class="ln leak"></i>Leak / debito</span>
+  </section>
+  <noscript><p class="noscript">Questa pagina usa JavaScript per il cambio vista, i dettagli dei nodi e il grafico a barre. Attivalo per l'esperienza completa.</p></noscript>
+
+  <!-- ============ AS IS ============ -->
+  <section id="view-asis" class="view-panel reveal" role="tabpanel" aria-labelledby="tab-asis">
+    <div class="section-head">
+      <p class="eyebrow">Vista 01 · architettura attuale</p>
+      <h2>AS IS <span>— l'esistente, già stratificato</span></h2>
+      <p class="lead">Slint parla con un controller che possiede stato, sessione e policy; il motore Rig vive già in un crate dedicato e gira headless. I confini però perdono: <code>resolve_model</code> e la persistenza delle sessioni.</p>
+    </div>
+    <div class="callouts" aria-label="Punti chiave AS IS">
+      <span class="callout good"><i></i>Rig confinato nel crate agent</span>
+      <span class="callout good"><i></i>Motore già headless (live_probe)</span>
+      <span class="callout debt"><i></i>Debito: agent_store nel core</span>
+      <span class="callout debt"><i></i>Debito: default/policy UI nel controller</span>
+      <span class="callout warn"><i></i>Crate non pubblicabile: path dep senza versione</span>
+    </div>
+    <figure class="diagram-card glass" aria-label="Diagramma a nodi dell'architettura AS IS">
+      <div class="diagram-scroll">
+        <svg id="asis-svg" viewBox="0 0 1180 830" role="group" aria-label="Diagramma dell'architettura AS IS">
+          <!-- archi -->
+          <path class="edge" d="M177 188 V212" marker-end="url(#arrow)"/>
+          <path class="edge" d="M330 280 C 365 280, 365 180, 398 180" marker-end="url(#arrow)"/>
+          <path class="edge" d="M330 410 C 360 410, 360 480, 398 480" marker-end="url(#arrow)"/>
+          <path class="edge leak" d="M610 334 V388" marker-end="url(#arrowLeak)"/>
+          <path class="edge" d="M820 150 H882" marker-end="url(#arrow)"/>
+          <path class="edge" d="M820 560 H882" marker-end="url(#arrow)"/>
+          <path class="edge chat" d="M300 430 V790 H1172 V200 H1158" marker-end="url(#arrowChat)"/>
+
+          <!-- front-end -->
+          <g class="node front" tabindex="0" role="img" aria-label="Front-end Slint: AppWindow, ChatWindow, AgentWindow" data-kicker="Front-end · Slint" data-title="Front-end Slint" data-desc="Tre finestre: AppWindow (profili, editor, settings), ChatWindow (chat HTTP bloccante, fuori dal canale eventi dell'agent) e AgentWindow (timeline, thinking blocks, tool rows, approvals, questions, sessions sidebar).">
+            <rect class="node-bg" x="24" y="24" width="306" height="164" rx="18"/>
+            <text x="42" y="50" class="n-title">Front-end · Slint</text>
+            <text x="42" y="78" class="n-sub"><tspan class="n-strong">AppWindow</tspan> · profili · editor · settings</text>
+            <text x="42" y="98" class="n-sub"><tspan class="n-strong">ChatWindow</tspan> · chat HTTP bloccante</text>
+            <text x="42" y="118" class="n-sub"><tspan class="n-strong">AgentWindow</tspan> · timeline · thinking blocks</text>
+            <text x="42" y="138" class="n-sub">tool rows · approvals · questions</text>
+            <text x="42" y="158" class="n-sub">sessions sidebar</text>
+          </g>
+
+          <!-- controller -->
+          <g class="node crate" tabindex="0" role="img" aria-label="UI controller: stato, orchestrazione, sessione e policy" data-kicker="Crate ui · controller" data-title="UI controller" data-desc="ui/src/controller.rs possiede tutto lo stato: costruisce ChatTarget/AgentConfig dal profilo running (host, port, model, alias, dialect), mappa AgentBubble ↔ SavedAgentBubble per la persistenza, usa agent_store nel core e gestisce i toggle di policy, terminale, approval e default UI.">
+            <rect class="node-bg" x="24" y="214" width="306" height="216" rx="18"/>
+            <text x="42" y="242" class="n-title">UI controller</text>
+            <text x="312" y="240" text-anchor="end" class="n-tag">ui crate</text>
+            <text x="42" y="260" class="n-mono">ui/src/controller.rs</text>
+            <text x="42" y="286" class="n-sub">Possiede tutto lo stato della UI</text>
+            <text x="42" y="309" class="n-sub">profilo running → ChatTarget / AgentConfig</text>
+            <text x="42" y="332" class="n-sub">host · port · model · alias · dialect</text>
+            <text x="42" y="355" class="n-sub">sessioni: AgentBubble ↔ SavedAgentBubble</text>
+            <text x="42" y="378" class="n-sub">policy · terminal · approval · default</text>
+            <text x="42" y="401" class="n-sub"><tspan class="n-warn">●</tspan> legge e scrive agent_store (core)</text>
+          </g>
+
+          <!-- agent -->
+          <g class="node crate" tabindex="0" role="img" aria-label="Crate llamanager-agent con Rig 0.47.2" data-kicker="Crate · motore Rig" data-title="llamanager-agent" data-desc="Crate llamanager-agent (Rig 0.47.2): worker AgentSession su thread dedicato con runtime tokio current-thread, model factory Chat Completions dall'endpoint del profilo (dialect llama.cpp oppure OpenAI-compatible per Fermion/MLX-VLM), 8 tool, approval policy, sub-agenti depth 1, canale eventi e snapshot history Rig. Dipende da Rig e da llamanager-core.">
+            <rect class="node-bg" x="400" y="24" width="420" height="310" rx="18"/>
+            <text x="420" y="56" class="n-title">llamanager-agent</text>
+            <text x="802" y="54" text-anchor="end" class="n-tag">crate · Rig 0.47.2</text>
+            <text x="420" y="86" class="n-sub">AgentSession worker thread + tokio current-thread</text>
+            <text x="420" y="106" class="n-sub">model factory → Chat Completions dall'endpoint profilo</text>
+            <text x="420" y="126" class="n-sub">llama.cpp dialect · OpenAI-compatible (Fermion/MLX-VLM)</text>
+            <text x="420" y="146" class="n-sub">tool: read_file · list_dir · search_files · write_file</text>
+            <text x="420" y="166" class="n-sub">edit_file · ask_user · terminal · task</text>
+            <text x="420" y="186" class="n-sub">approval policy · subagents depth 1 · events channel</text>
+            <text x="420" y="206" class="n-sub">Rig history snapshot</text>
+            <path class="edge rig-edge" d="M610 210 V228" marker-end="url(#arrowRig)"/>
+            <text x="622" y="222" class="edge-label">usa Rig</text>
+            <g class="inner-rig">
+              <rect class="box" x="420" y="230" width="380" height="84" rx="14"/>
+              <text x="438" y="254" class="n-sub"><tspan class="n-strong">Rig 0.47.2 · motore headless</tspan></text>
+              <text x="438" y="274" class="n-sub">loop agente · tool calling · eventi · history</text>
+              <text x="438" y="292" class="n-small n-ok">dipendenza interna · già pronto per CLI (live_probe)</text>
+            </g>
+          </g>
+
+          <!-- core -->
+          <g class="node domain" tabindex="0" role="img" aria-label="Crate llamanager-core: dominio, adattatori e agent_store" data-kicker="Crate · dominio" data-title="llamanager-core" data-desc="Crate llamanager-core: adattatori llama.cpp, Fermion e MLX-VLM; store di profili, backend e workspace; process supervisor e discovery; chat client; system prompt store. Contiene anche agent_store (sessioni file in agent-sessions/), usato dalla UI. chat::resolve_model è l'unico punto di contatto usato da llamanager-agent: un leak di confine.">
+            <rect class="node-bg" x="400" y="390" width="420" height="300" rx="18"/>
+            <text x="420" y="420" class="n-title">llamanager-core</text>
+            <text x="802" y="418" text-anchor="end" class="n-tag">crate · dominio</text>
+            <text x="420" y="450" class="n-sub">adattatori: llama.cpp · Fermion · MLX-VLM</text>
+            <text x="420" y="472" class="n-sub">store: profili · backend · workspace</text>
+            <text x="420" y="494" class="n-sub">process supervisor &amp; discovery</text>
+            <text x="420" y="516" class="n-sub">chat client · system prompt store</text>
+            <g class="inner-debt">
+              <rect class="box" x="420" y="530" width="380" height="76" rx="14"/>
+              <text x="438" y="554" class="n-sub"><tspan class="n-strong">agent_store · sessioni file</tspan></text>
+              <text x="438" y="574" class="n-sub">agent-sessions/*.json · usato dalla UI</text>
+              <text x="438" y="594" class="n-small n-warn">debito: persistenza nel core, orchestrazione in UI</text>
+            </g>
+            <text x="420" y="632" class="n-sub"><tspan class="n-warn">resolve_model</tspan> → unico aggancio dell'agent</text>
+            <text x="420" y="652" class="n-small">obiettivo: confine esplicito e testabile</text>
+          </g>
+
+          <!-- runtime -->
+          <g class="node engine" tabindex="0" role="img" aria-label="Runtime server: llama.cpp, Fermion/Neutrino-2, MLX-VLM" data-kicker="Runtime · HTTP" data-title="Runtime server" data-desc="Tre runtime: llama.cpp, Fermion/Neutrino-2 e MLX-VLM. Espongono endpoint HTTP OpenAI-compatible /v1/chat/completions con tool calling; i processi sono supervisionati da llamanager-core. L'agent e la ChatWindow li chiamano via HTTP.">
+            <rect class="node-bg" x="884" y="40" width="272" height="260" rx="18"/>
+            <text x="904" y="68" class="n-title">Runtime server</text>
+            <text x="1138" y="66" text-anchor="end" class="n-tag">3 runtime</text>
+            <text x="904" y="98" class="n-sub"><tspan class="n-strong">llama.cpp</tspan></text>
+            <text x="904" y="120" class="n-sub">Fermion / Neutrino-2</text>
+            <text x="904" y="142" class="n-sub">MLX-VLM</text>
+            <line x1="906" y1="158" x2="1134" y2="158" stroke="rgba(255,255,255,.1)" stroke-width="1"/>
+            <text x="904" y="182" class="n-sub">OpenAI-compatible</text>
+            <text x="904" y="204" class="n-sub">/v1/chat/completions</text>
+            <text x="904" y="224" class="n-sub">con tool calling</text>
+            <text x="904" y="254" class="n-small">HTTP locale · processi</text>
+            <text x="904" y="272" class="n-small">supervisionati da core</text>
+          </g>
+
+          <!-- workspace -->
+          <g class="node data" tabindex="0" role="img" aria-label="Workspace JSON: configurazione e sessioni" data-kicker="Workspace · JSON" data-title="Workspace JSON" data-desc="File JSON nel workspace: backends/, profiles/, system-prompts/, settings.json, agents/ con i preset e agent-sessions/*.json. Core li legge e scrive; UI e agent li usano come configurazione e persistenza.">
+            <rect class="node-bg" x="884" y="410" width="272" height="280" rx="18"/>
+            <text x="904" y="440" class="n-title">Workspace JSON</text>
+            <text x="1138" y="438" text-anchor="end" class="n-tag">dati</text>
+            <text x="904" y="470" class="n-mono">backends/</text>
+            <text x="904" y="492" class="n-mono">profiles/</text>
+            <text x="904" y="514" class="n-mono">system-prompts/</text>
+            <text x="904" y="536" class="n-mono">settings.json</text>
+            <text x="904" y="558" class="n-mono">agents/ · preset</text>
+            <text x="904" y="580" class="n-mono">agent-sessions/*.json</text>
+            <line x1="906" y1="598" x2="1134" y2="598" stroke="rgba(255,255,255,.1)" stroke-width="1"/>
+            <text x="904" y="620" class="n-small">fonte unica di configurazione</text>
+            <text x="904" y="640" class="n-small">condivisa da UI, agent e core</text>
+            <text x="904" y="658" class="n-small">nessuna copia locale</text>
+          </g>
+
+          <!-- etichette archi -->
+          <text x="396" y="164" text-anchor="end" class="edge-label">AgentConfig</text>
+          <text x="334" y="382" class="edge-label">profili · settings · agent_store</text>
+          <text x="622" y="362" class="edge-label leak">resolve_model → unico leak</text>
+          <text x="852" y="138" text-anchor="middle" class="edge-label">HTTP</text>
+          <text x="852" y="548" text-anchor="middle" class="edge-label">JSON</text>
+          <text x="690" y="779" text-anchor="middle" class="edge-label chat">ChatWindow → chat HTTP bloccante (endpoint del profilo running)</text>
+        </svg>
+      </div>
+      <div class="diagram-hint"><span>Hover / Tab sui nodi · click per fissare · Esc per chiudere</span><span>Scorri in orizzontale se il diagramma non entra</span></div>
+      <div class="node-detail" aria-live="polite">
+        <span class="detail-kicker">Dettaglio nodo</span>
+        <div><strong class="detail-title">Esplora il diagramma</strong><p class="detail-desc">Passa il mouse o usa Tab su un nodo per leggere ruolo, responsabilità e dipendenze.</p></div>
+      </div>
+    </figure>
+  </section>
+
+  <!-- ============ TO BE ============ -->
+  <section id="view-tobe" class="view-panel" role="tabpanel" aria-labelledby="tab-tobe" hidden>
+    <div class="section-head">
+      <p class="eyebrow">Vista 02 · proposta target</p>
+      <h2>TO BE <span>— un motore, due front-end, un dominio</span></h2>
+      <p class="lead">Il controller si assottiglia in un bridge condiviso: risolve il profilo running in <code>AgentConfig</code> per GUI e CLI. L'engine resta puro, il dominio profili e sessioni resta in <code>llamanager-core</code>, i file JSON sono gli stessi.</p>
+    </div>
+    <div class="callouts" aria-label="Punti chiave TO BE">
+      <span class="callout good"><i></i>Non un prodotto slegato: la CLI consuma gli stessi profili della GUI</span>
+      <span class="callout good"><i></i>Motore agnostico, dominio profili in llamanager</span>
+      <span class="callout good"><i></i>Niente duplicazione config: file JSON condivisi</span>
+      <span class="callout todo"><i></i>Pulizia: tools privato, default nel crate, max_tokens/max_depth configurabili</span>
+    </div>
+    <figure class="diagram-card glass" aria-label="Diagramma a nodi dell'architettura TO BE">
+      <div class="diagram-scroll">
+        <svg id="tobe-svg" viewBox="0 0 1180 740" role="group" aria-label="Diagramma dell'architettura TO BE">
+          <!-- archi -->
+          <path class="edge" d="M324 100 H388" marker-end="url(#arrow)"/>
+          <path class="edge" d="M324 272 C 356 272, 356 212, 388 212" marker-end="url(#arrow)"/>
+          <path class="edge" d="M790 120 H848" marker-end="url(#arrow)"/>
+          <path class="edge" d="M590 242 V398" marker-end="url(#arrow)"/>
+          <path class="edge" d="M1003 274 V318" marker-end="url(#arrow)"/>
+          <path class="edge direct" d="M24 150 H12 V385 H174"/>
+          <path class="edge direct" d="M174 350 V385"/>
+          <path class="edge direct" d="M174 385 H357 V620 H388" marker-end="url(#arrowDirect)"/>
+          <circle cx="174" cy="385" r="2.4" fill="#38bdf8"/>
+          <path class="edge" d="M390 656 H326" marker-end="url(#arrow)"/>
+
+          <!-- GUI -->
+          <g class="node front" tabindex="0" role="img" aria-label="GUI Slint esistente" data-kicker="Front-end · GUI" data-title="GUI Slint (esistente)" data-desc="GUI Slint esistente: AppWindow, ChatWindow e AgentWindow. Usa il bridge condiviso e gli stessi profili/JSON della CLI; nessuna configurazione duplicata.">
+            <rect class="node-bg" x="24" y="24" width="300" height="150" rx="18"/>
+            <text x="42" y="52" class="n-title">GUI · Slint</text>
+            <text x="306" y="50" text-anchor="end" class="n-tag">esistente</text>
+            <text x="42" y="82" class="n-sub"><tspan class="n-strong">AppWindow</tspan> · <tspan class="n-strong">ChatWindow</tspan></text>
+            <text x="42" y="104" class="n-sub"><tspan class="n-strong">AgentWindow</tspan> · timeline · tool</text>
+            <text x="42" y="126" class="n-sub">stesso workspace, stessi profili</text>
+            <text x="42" y="148" class="n-sub">nessuna config duplicata</text>
+          </g>
+
+          <!-- CLI -->
+          <g class="node front" tabindex="0" role="img" aria-label="llamanager-cli futuro" data-kicker="Front-end · CLI" data-title="llamanager-cli (futuro)" data-desc="llamanager-cli futuro: legge --workspace e --profile, risolve il profilo tramite lo stesso bridge della GUI e accede a core per workspace e processi. Nessuna duplicazione di profili o configurazione.">
+            <rect class="node-bg" x="24" y="200" width="300" height="150" rx="18"/>
+            <text x="42" y="230" class="n-title">llamanager-cli</text>
+            <text x="306" y="228" text-anchor="end" class="n-tag">futuro</text>
+            <text x="42" y="260" class="n-mono">--workspace / --profile</text>
+            <text x="42" y="282" class="n-sub">nessun profilo duplicato</text>
+            <text x="42" y="304" class="n-sub">un altro front-end,</text>
+            <text x="42" y="326" class="n-sub">non un prodotto a sé</text>
+          </g>
+
+          <!-- bridge -->
+          <g class="node bridge" tabindex="0" role="img" aria-label="Bridge condiviso: profilo running in AgentConfig" data-kicker="Bridge condiviso" data-title="Bridge · profilo running → AgentConfig" data-desc="Bridge condiviso estratto dal controller UI: risolve il profilo running in AgentConfig (host, port, model, dialect, workspace, parametri e policy). Usato sia dalla GUI sia dalla CLI; i profili restano nel dominio di llamanager-core.">
+            <rect class="node-bg" x="390" y="70" width="400" height="172" rx="18"/>
+            <text x="410" y="100" class="n-title">Bridge condiviso</text>
+            <text x="772" y="98" text-anchor="end" class="n-tag">estratto dalla UI</text>
+            <text x="410" y="128" class="n-sub"><tspan class="n-strong">profilo running</tspan> → AgentConfig</text>
+            <text x="410" y="151" class="n-sub">host · port · model · dialect · workspace</text>
+            <text x="410" y="173" class="n-sub">parametri · policy · default</text>
+            <text x="410" y="195" class="n-sub">usato da GUI e CLI</text>
+            <text x="410" y="217" class="n-sub">profili restano nel dominio (core)</text>
+          </g>
+
+          <!-- agent -->
+          <g class="node crate" tabindex="0" role="img" aria-label="llamanager-agent come engine puro" data-kicker="Crate · engine puro" data-title="llamanager-agent · engine puro" data-desc="Crate llamanager-agent come engine puro: loop Rig 0.47.2, 8 tool, policy e approval, sub-agenti, eventi, history snapshot. È UI-free e profile-free: nessun Slint, nessuna logica di profilo o processo; Rig non è esposto fuori dal crate. Tool privati, default nel crate, max_tokens e max_depth configurabili.">
+            <rect class="node-bg" x="850" y="24" width="306" height="250" rx="18"/>
+            <text x="870" y="54" class="n-title">llamanager-agent</text>
+            <text x="1136" y="52" text-anchor="end" class="n-tag">engine puro</text>
+            <text x="870" y="74" class="n-mono">UI-free · profile-free</text>
+            <text x="870" y="100" class="n-sub">loop Rig · tool (8) · policy/approval</text>
+            <text x="870" y="121" class="n-sub">sub-agenti · eventi · history</text>
+            <text x="870" y="142" class="n-sub">nessun Slint o logica profili</text>
+            <text x="870" y="163" class="n-sub">Rig non esposto fuori dal crate</text>
+            <g class="inner-rig">
+              <rect class="box" x="870" y="178" width="266" height="76" rx="14"/>
+              <text x="886" y="202" class="n-sub"><tspan class="n-strong">Rig 0.47.2 · uso interno</tspan></text>
+              <text x="886" y="221" class="n-small">tools privati · default nel crate</text>
+              <text x="886" y="239" class="n-small n-ok">max_tokens/max_depth configurabili</text>
+            </g>
+          </g>
+
+          <!-- runtime -->
+          <g class="node engine" tabindex="0" role="img" aria-label="Runtime endpoint HTTP" data-kicker="Runtime · HTTP" data-title="Runtime endpoint" data-desc="Runtime server llama.cpp, Fermion/Neutrino-2 e MLX-VLM, endpoint HTTP /v1/chat/completions con tool. L'agent li chiama tramite AgentConfig; i processi sono supervisionati da llamanager-core.">
+            <rect class="node-bg" x="850" y="320" width="306" height="190" rx="18"/>
+            <text x="870" y="352" class="n-title">Runtime endpoint</text>
+            <text x="1136" y="350" text-anchor="end" class="n-tag">HTTP</text>
+            <text x="870" y="384" class="n-sub">llama.cpp · Fermion/Neutrino-2</text>
+            <text x="870" y="406" class="n-sub">MLX-VLM</text>
+            <text x="870" y="428" class="n-sub">/v1/chat/completions · tools</text>
+            <text x="870" y="450" class="n-sub">endpoint locali del profilo</text>
+            <text x="870" y="478" class="n-small">processi supervisionati da core</text>
+          </g>
+
+          <!-- core -->
+          <g class="node domain" tabindex="0" role="img" aria-label="llamanager-core come dominio" data-kicker="Crate · dominio" data-title="llamanager-core · dominio" data-desc="Crate llamanager-core come dominio: workspace, backends e adapter, profili JSON, process supervisor/discovery, chat client e system prompt store. Lo agent session store resta nel dominio e gestisce agent-sessions/*.json; nessuna policy di default della UI e nessun aggancio a Rig.">
+            <rect class="node-bg" x="390" y="400" width="400" height="280" rx="18"/>
+            <text x="410" y="432" class="n-title">llamanager-core</text>
+            <text x="772" y="430" text-anchor="end" class="n-tag">dominio</text>
+            <text x="410" y="464" class="n-sub">workspace · backends · adapter</text>
+            <text x="410" y="486" class="n-sub">profili JSON · process supervisor/discovery</text>
+            <text x="410" y="508" class="n-sub">chat client · system prompt store</text>
+            <g class="inner-ok">
+              <rect class="box" x="410" y="524" width="360" height="74" rx="14"/>
+              <text x="428" y="548" class="n-sub"><tspan class="n-strong">agent session store</tspan></text>
+              <text x="428" y="568" class="n-sub">sessioni in agent-sessions/*.json</text>
+              <text x="428" y="587" class="n-small n-ok">usato da bridge/engine, non orchestrato dalla UI</text>
+            </g>
+            <text x="410" y="624" class="n-sub">nessuna policy di default della UI</text>
+            <text x="410" y="646" class="n-sub">nessun aggancio a Rig</text>
+          </g>
+
+          <!-- workspace -->
+          <g class="node data" tabindex="0" role="img" aria-label="Workspace JSON condiviso" data-kicker="Workspace · JSON" data-title="Workspace JSON condiviso" data-desc="Workspace JSON condiviso: backends/, profiles/, system-prompts/, settings.json, agents/ con i preset e agent-sessions/*.json. GUI e CLI leggono e scrivono gli stessi file tramite core e bridge; nessuna duplicazione di configurazione.">
+            <rect class="node-bg" x="24" y="420" width="300" height="260" rx="18"/>
+            <text x="44" y="450" class="n-title">Workspace JSON</text>
+            <text x="306" y="448" text-anchor="end" class="n-tag">condiviso</text>
+            <text x="44" y="480" class="n-mono">backends/</text>
+            <text x="44" y="502" class="n-mono">profiles/</text>
+            <text x="44" y="524" class="n-mono">system-prompts/</text>
+            <text x="44" y="546" class="n-mono">settings.json</text>
+            <text x="44" y="568" class="n-mono">agents/ · preset</text>
+            <text x="44" y="590" class="n-mono">agent-sessions/*.json</text>
+            <line x1="46" y1="604" x2="302" y2="604" stroke="rgba(255,255,255,.1)" stroke-width="1"/>
+            <text x="44" y="628" class="n-small">stessi file per GUI e CLI</text>
+            <text x="44" y="648" class="n-small">nessuna duplicazione config</text>
+          </g>
+
+          <!-- etichette archi -->
+          <text x="357" y="88" text-anchor="middle" class="edge-label">profilo</text>
+          <text x="332" y="230" class="edge-label">--profile</text>
+          <text x="820" y="108" text-anchor="middle" class="edge-label">AgentConfig</text>
+          <text x="600" y="322" class="edge-label">load / resolve profilo</text>
+          <text x="1012" y="300" class="edge-label">HTTP</text>
+          <text x="357" y="644" text-anchor="middle" class="edge-label">JSON</text>
+          <text x="366" y="520" transform="rotate(90 366 520)" text-anchor="middle" class="edge-label direct">accesso diretto a core · GUI/CLI</text>
+          <text x="378" y="520" transform="rotate(90 378 520)" text-anchor="middle" class="edge-label direct" opacity=".82">workspace · processi</text>
+        </svg>
+      </div>
+      <div class="diagram-hint"><span>Hover / Tab sui nodi · click per fissare · Esc per chiudere</span><span>Scorri in orizzontale se il diagramma non entra</span></div>
+      <div class="node-detail" aria-live="polite">
+        <span class="detail-kicker">Dettaglio nodo</span>
+        <div><strong class="detail-title">Esplora il diagramma</strong><p class="detail-desc">Passa il mouse o usa Tab su un nodo per leggere ruolo, responsabilità e dipendenze.</p></div>
+      </div>
+    </figure>
+  </section>
+
+  <!-- ============ CONFRONTO ============ -->
+  <section id="view-compare" class="view-panel" role="tabpanel" aria-labelledby="tab-compare" hidden>
+    <div class="section-head">
+      <p class="eyebrow">Vista 03 · confronto</p>
+      <h2>Confronto <span>— lato a lato</span></h2>
+      <p class="lead">Stessi mattoni, confini diversi: da un controller che orchestra e persiste, a un bridge che risolve il profilo e lascia engine e dominio al proprio posto.</p>
+    </div>
+    <div class="compare-grid">
+      <article class="compare-card glass">
+        <header class="compare-head"><span class="cmp-pill warm">AS IS</span><div><h3>Orchestrazione nella UI, sessioni tra UI e core</h3><p>Il controller conosce profili, policy e persistenza; l'agent è già headless ma accoppiato a core per resolve_model.</p></div></header>
+        <ol class="layer-stack">
+          <li class="layer front"><span class="layer-tag">Front-end</span><div><strong>Slint</strong><small>AppWindow · ChatWindow (HTTP bloccante) · AgentWindow</small></div></li>
+          <li class="layer crate"><span class="layer-tag">UI</span><div><strong>UI controller</strong><small>orchestrazione · sessione · policy · default</small></div></li>
+          <li class="layer engine"><span class="layer-tag">Motore</span><div><strong>llamanager-agent</strong><small>loop Rig 0.47.2 · 8 tool · approval · sub-agenti</small></div></li>
+          <li class="layer domain"><span class="layer-tag">Dominio</span><div><strong>llamanager-core</strong><small>adapter · profili · processi · <em>agent_store</em></small></div></li>
+          <li class="layer data"><span class="layer-tag">Dati</span><div><strong>Workspace JSON + runtime</strong><small>file condivisi · HTTP /v1/chat/completions</small></div></li>
+        </ol>
+        <p class="compare-note debt-note"><span>Leak</span> resolve_model agent → core · default/policy nel controller UI</p>
+      </article>
+      <article class="compare-card glass">
+        <header class="compare-head"><span class="cmp-pill cool">TO BE</span><div><h3>Bridge che orchestra, engine puro, dominio in core</h3><p>GUI e CLI condividono lo stesso risolutore di profilo; l'engine non conosce profili, processi o Slint.</p></div></header>
+        <ol class="layer-stack">
+          <li class="layer front"><span class="layer-tag">Front-end</span><div><strong>GUI Slint + llamanager-cli</strong><small>due front-end, stessi profili e stessi JSON</small></div></li>
+          <li class="layer bridge"><span class="layer-tag">Bridge</span><div><strong>Risolutore condiviso</strong><small>profilo running → AgentConfig · host/port/model/dialect/policy</small></div></li>
+          <li class="layer engine"><span class="layer-tag">Motore</span><div><strong>llamanager-agent</strong><small>engine puro · UI-free · profile-free · Rig interno</small></div></li>
+          <li class="layer domain"><span class="layer-tag">Dominio</span><div><strong>llamanager-core</strong><small>profili · workspace · processi · agent session store</small></div></li>
+          <li class="layer data"><span class="layer-tag">Dati</span><div><strong>Workspace JSON condiviso + runtime</strong><small>agents/ preset · agent-sessions/*.json</small></div></li>
+        </ol>
+        <p class="compare-note ok-note"><span>Confini</span> bridge orchestra · agent esegue · core possiede il dominio</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- ============ ANALYTICS ============ -->
+  <section class="analytics" aria-label="Confronto qualitativo e flussi di proprietà">
+    <div class="analytics-grid">
+      <article class="chart-card glass" aria-labelledby="chart-score-title">
+        <div class="card-head">
+          <div><span class="kicker">Confronto 01</span><h3 id="chart-score-title">Valutazione qualitativa <span>0–100</span></h3></div>
+          <span class="chart-tag">stima architetturale</span>
+        </div>
+        <div class="inline-legend"><span><i class="lg warm"></i>AS IS</span><span><i class="lg cool"></i>TO BE</span><span class="legend-hint">stessa scala, non un benchmark</span></div>
+        <div id="scoreChart" class="score-chart" role="list" aria-label="Punteggi qualitativi AS IS e TO BE per sei dimensioni"></div>
+        <p class="chart-foot"><strong>Nota:</strong> la pubblicabilità standalone <em>non è un obiettivo</em>. Il motore è agnostico ma non autonomo dai profili: la CLI resta un front-end del progetto, non un prodotto separato.</p>
+      </article>
+      <article class="chart-card glass" aria-labelledby="chart-own-title">
+        <div class="card-head">
+          <div><span class="kicker">Confronto 02</span><h3 id="chart-own-title">Chi possiede cosa</h3></div>
+          <span class="chart-tag">flusso animato</span>
+        </div>
+        <div class="own-block">
+          <div class="own-head"><i class="dot"></i>AS IS <small>· UI orchestra, core custodisce agent_store</small></div>
+          <div class="own-scroll" tabindex="0" role="group" aria-label="Grafico AS IS: UI controller, agent e core">
+            <svg class="own-svg" viewBox="0 0 540 184" role="img" aria-label="AS IS: la UI controller possiede orchestrazione, sessione e policy; l'agent esegue il loop Rig; il core possiede dominio e agent_store; l'agent chiama resolve_model nel core.">
+              <path class="edge flow" d="M176 74 C 250 74, 260 44, 350 44" marker-end="url(#arrow)"/>
+              <path class="edge flow" d="M176 102 C 250 102, 260 138, 350 138" marker-end="url(#arrow)"/>
+              <path class="edge leak" d="M439 74 V110" marker-end="url(#arrowLeak)"/>
+              <text x="256" y="35" text-anchor="middle" class="edge-label">AgentConfig · policy</text>
+              <text x="256" y="166" text-anchor="middle" class="edge-label">sessioni · agent_store</text>
+              <text x="449" y="96" class="edge-label leak">resolve_model</text>
+              <g class="own-node front"><rect x="12" y="48" width="164" height="80" rx="14"/><text x="94" y="76" text-anchor="middle" class="own-title">UI controller</text><text x="94" y="96" text-anchor="middle" class="own-sub">orchestrazione · sessione</text><text x="94" y="113" text-anchor="middle" class="own-sub">policy · default</text></g>
+              <g class="own-node engine"><rect x="350" y="10" width="178" height="64" rx="14"/><text x="439" y="34" text-anchor="middle" class="own-title">Agent</text><text x="439" y="53" text-anchor="middle" class="own-sub">loop Rig · 8 tool · eventi</text></g>
+              <g class="own-node domain"><rect x="350" y="108" width="178" height="64" rx="14"/><text x="439" y="132" text-anchor="middle" class="own-title">Core</text><text x="439" y="151" text-anchor="middle" class="own-sub">dominio + agent_store</text></g>
+            </svg>
+          </div>
+        </div>
+        <div class="own-block">
+          <div class="own-head tobe"><i class="dot"></i>TO BE <small>· bridge orchestra, agent esegue, core possiede il dominio</small></div>
+          <div class="own-scroll" tabindex="0" role="group" aria-label="Grafico TO BE: front-end, bridge, agent e core">
+            <svg class="own-svg" viewBox="0 0 540 200" role="img" aria-label="TO BE: GUI e CLI passano dal bridge condiviso; il bridge risolve il profilo per l'agent engine; il core possiede profili, workspace, processi e agent session store.">
+              <path class="edge flow" d="M94 42 V64" marker-end="url(#arrow)"/>
+              <path class="edge flow" d="M176 84 C 250 84, 260 50, 336 50" marker-end="url(#arrow)"/>
+              <path class="edge flow" d="M176 122 C 250 122, 260 148, 336 148" marker-end="url(#arrow)"/>
+              <text x="256" y="41" text-anchor="middle" class="edge-label">AgentConfig</text>
+              <text x="255" y="172" text-anchor="middle" class="edge-label">load / resolve profilo</text>
+              <g class="own-node front"><rect x="12" y="8" width="164" height="34" rx="12"/><text x="94" y="29" text-anchor="middle" class="own-pill">GUI Slint + CLI</text></g>
+              <g class="own-node bridge"><rect x="12" y="64" width="164" height="82" rx="14"/><text x="94" y="88" text-anchor="middle" class="own-title">Bridge condiviso</text><text x="94" y="106" text-anchor="middle" class="own-sub">orchestrazione · profilo</text><text x="94" y="122" text-anchor="middle" class="own-sub">running → AgentConfig</text></g>
+              <g class="own-node engine"><rect x="336" y="8" width="192" height="82" rx="14"/><text x="432" y="34" text-anchor="middle" class="own-title">Agent · engine</text><text x="432" y="53" text-anchor="middle" class="own-sub">loop Rig · 8 tool · eventi</text><text x="432" y="70" text-anchor="middle" class="own-sub">UI-free · profile-free</text></g>
+              <g class="own-node domain"><rect x="336" y="106" width="192" height="82" rx="14"/><text x="432" y="132" text-anchor="middle" class="own-title">Core · dominio</text><text x="432" y="151" text-anchor="middle" class="own-sub">profili · workspace · processi</text><text x="432" y="168" text-anchor="middle" class="own-sub">agent session store</text></g>
+            </svg>
+          </div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ============ TAKEAWAYS ============ -->
+  <section class="takeaways" aria-labelledby="takeaways-title">
+    <div class="section-head">
+      <p class="eyebrow">Sintesi</p>
+      <h2 id="takeaways-title">Quattro cose da tenere a mente</h2>
+    </div>
+    <div class="take-grid">
+      <article class="take-card glass"><span class="take-num">01</span><h3>Già stratificato, non da rifare</h3><p>Slint → controller → agent/core è una separazione reale. Il motore Rig gira già headless (live_probe): il TO BE è un'evoluzione, non una riscrittura.</p></article>
+      <article class="take-card glass"><span class="take-num">02</span><h3>Il leak è chirurgico</h3><p><code>resolve_model</code> richiamato dall'agent dentro core + glue di sessione, default e policy nel controller UI. Sono pochi punti da spostare, non un intero livello.</p></article>
+      <article class="take-card glass"><span class="take-num">03</span><h3>Profili in llamanager, CLI come front-end</h3><p>Il bridge condiviso risolve il profilo running in <code>AgentConfig</code>. GUI e CLI leggono gli stessi JSON e sessioni: la CLI è un altro front-end, non un fork.</p></article>
+      <article class="take-card glass"><span class="take-num">04</span><h3>Niente prodotto standalone</h3><p>Il motore è agnostico ma non autonomo dai profili. La pubblicabilità standalone non è un obiettivo: il valore è un harness unico con più front-end.</p></article>
+    </div>
+  </section>
+</main>
+
+<footer class="footer"><span>llamanager · architecture map</span><span>AS IS → TO BE · documento di lavoro</span></footer>
+
+<script>
+(function(){
+  'use strict';
+
+  /* ---------- viste AS IS / TO BE / CONFRONTO ---------- */
+  const tabs = Array.from(document.querySelectorAll('[role="tab"][data-view]'));
+  const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
+
+  function setView(view, moveFocus) {
+    tabs.forEach(function(tab){
+      const active = tab.dataset.view === view;
+      tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      tab.tabIndex = active ? 0 : -1;
+      if (active && moveFocus) tab.focus();
+    });
+    panels.forEach(function(panel){
+      const active = panel.id === 'view-' + view;
+      panel.hidden = !active;
+      if (active) {
+        panel.classList.remove('reveal');
+        void panel.offsetWidth;
+        panel.classList.add('reveal');
+      }
+    });
+  }
+
+  tabs.forEach(function(tab, index){
+    tab.addEventListener('click', function(){ setView(tab.dataset.view, false); });
+    tab.addEventListener('keydown', function(event){
+      let next = null;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      if (next !== null) { event.preventDefault(); setView(tabs[next].dataset.view, true); }
+    });
+  });
+
+  /* ---------- nodi interattivi + dettaglio ---------- */
+  document.querySelectorAll('.diagram-card').forEach(function(card){
+    const scroller = card.querySelector('.diagram-scroll');
+    const detail = card.querySelector('.node-detail');
+    if (!scroller || !detail) return;
+
+    const kickerEl = detail.querySelector('.detail-kicker');
+    const titleEl = detail.querySelector('.detail-title');
+    const descEl = detail.querySelector('.detail-desc');
+    const defaults = { kicker: kickerEl.textContent, title: titleEl.textContent, desc: descEl.textContent };
+    const nodes = Array.from(scroller.querySelectorAll('.node'));
+    scroller.dataset.pinned = 'false';
+
+    function activate(node) {
+      nodes.forEach(function(item){ item.classList.toggle('is-active', item === node); });
+      scroller.classList.add('has-active');
+      kickerEl.textContent = node.dataset.kicker || 'Nodo selezionato';
+      titleEl.textContent = node.dataset.title || '';
+      descEl.textContent = node.dataset.desc || '';
+    }
+
+    function reset(force) {
+      if (!force && scroller.dataset.pinned === 'true') return;
+      nodes.forEach(function(item){ item.classList.remove('is-active'); });
+      scroller.classList.remove('has-active');
+      kickerEl.textContent = defaults.kicker;
+      titleEl.textContent = defaults.title;
+      descEl.textContent = defaults.desc;
+    }
+
+    nodes.forEach(function(node){
+      node.addEventListener('mouseenter', function(){ activate(node); });
+      node.addEventListener('mouseleave', function(){ reset(false); });
+      node.addEventListener('focus', function(){ activate(node); });
+      node.addEventListener('blur', function(){ reset(false); });
+      node.addEventListener('click', function(event){
+        event.stopPropagation();
+        const isPinned = scroller.dataset.pinned === 'true' && node.classList.contains('is-active');
+        if (isPinned) { scroller.dataset.pinned = 'false'; reset(true); }
+        else { scroller.dataset.pinned = 'true'; activate(node); }
+      });
+      node.addEventListener('keydown', function(event){
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          node.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        }
+      });
+    });
+
+    card.addEventListener('keydown', function(event){
+      if (event.key === 'Escape') { scroller.dataset.pinned = 'false'; reset(true); }
+    });
+  });
+
+  /* ---------- grafico a barre qualitativo ---------- */
+  const scores = [
+    { label: 'Isolamento di Rig nel motore', asis: 80, tobe: 95 },
+    { label: 'Indipendenza UI del motore', asis: 75, tobe: 95 },
+    { label: 'Riuso profili tra front-end', asis: 40, tobe: 95 },
+    { label: 'Prontezza per CLI', asis: 40, tobe: 90 },
+    { label: 'Pubblicabilità crate standalone', asis: 20, tobe: 55, badge: 'non obiettivo', note: 'Il motore resta legato ai profili: pubblicarlo da solo non è il traguardo.' },
+    { label: 'Pulizia confini / API', asis: 60, tobe: 90 }
+  ];
+  const chart = document.getElementById('scoreChart');
+
+  if (chart) {
+    const frag = document.createDocumentFragment();
+    scores.forEach(function(item, index){
+      const row = document.createElement('div');
+      row.className = 'score-row';
+      row.setAttribute('role', 'listitem');
+
+      const label = document.createElement('div');
+      label.className = 'score-label';
+      const labelText = document.createElement('span');
+      labelText.textContent = item.label;
+      label.appendChild(labelText);
+      if (item.badge) {
+        const badge = document.createElement('span');
+        badge.className = 'not-goal';
+        badge.textContent = item.badge;
+        label.appendChild(badge);
+      }
+
+      const bars = document.createElement('div');
+      bars.className = 'score-bars';
+      [['asis', item.asis], ['tobe', item.tobe]].forEach(function(pair){
+        const kind = pair[0];
+        const value = pair[1];
+        const track = document.createElement('div');
+        track.className = 'bar-track ' + kind;
+        track.setAttribute('role', 'img');
+        track.setAttribute('aria-label', (kind === 'asis' ? 'AS IS' : 'TO BE') + ': ' + value + ' su 100');
+        const fill = document.createElement('span');
+        fill.className = 'bar-fill';
+        fill.style.setProperty('--v', value + '%');
+        fill.style.transitionDelay = (index * 65) + 'ms';
+        track.appendChild(fill);
+        const number = document.createElement('span');
+        number.className = 'bar-value ' + kind;
+        number.textContent = value;
+        bars.appendChild(track);
+        bars.appendChild(number);
+      });
+
+      row.appendChild(label);
+      row.appendChild(bars);
+      if (item.note) {
+        const note = document.createElement('p');
+        note.className = 'score-note';
+        note.textContent = item.note;
+        row.appendChild(note);
+      }
+      frag.appendChild(row);
+    });
+    chart.appendChild(frag);
+
+    function revealChart(){ chart.classList.add('ready'); }
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(function(entries){
+        entries.forEach(function(entry){
+          if (entry.isIntersecting) { revealChart(); observer.disconnect(); }
+        });
+      }, { threshold: 0.2 });
+      observer.observe(chart);
+    } else {
+      window.requestAnimationFrame(revealChart);
+    }
+  }
+})();
+</script>
+</body>
+</html>

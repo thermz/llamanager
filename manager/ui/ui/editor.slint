@@ -448,6 +448,13 @@ export component ProfileEditor inherits Rectangle {
                     accessible-name: "Chat";
                     clicked => { Actions.open-chat(); }
                 }
+                // Agent (D5): enabled only when the profile is running and the adapter supports tools.
+                AppButton {
+                    label: "Agent";
+                    active: App.can-agent;
+                    accessible-name: "Agent";
+                    clicked => { Actions.open-agent(); }
+                }
             }
 
             if App.runtime-metrics-visible: VerticalLayout {
