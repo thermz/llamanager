@@ -79,8 +79,9 @@ Local assets are intentionally **not** tracked by git:
   `agent-sessions/` (see [`manager/docs/RIG-AGENT-HARNESS.md`](manager/docs/RIG-AGENT-HARNESS.md)).
 - **`rigon` CLI** (`manager/cli`): headless task CLI over the same runtime profiles and
   agent engine (`-p <profile>`, `--force-on`, `--allow` or default ask-always, tools
-  allowlist, text/json/jsonl output, sessions). See
-  [`manager/docs/RIGON.md`](manager/docs/RIGON.md).
+  allowlist, text/json/jsonl output, sessions). Autoinstall: `./scripts/install_rigon.sh`
+  (macOS/Linux) or `scripts\install_rigon.ps1` (Windows) puts `rigon` in `PATH` and sets
+  `LLAMANAGER_WORKSPACE`. See [`manager/docs/RIGON.md`](manager/docs/RIGON.md).
 
 See [`manager/SPEC.md`](manager/SPEC.md), the D2 runtime delta in
 [`manager/SPEC-D2.md`](manager/SPEC-D2.md) and [`manager/PLAN.md`](manager/PLAN.md) for the

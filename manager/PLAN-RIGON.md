@@ -101,7 +101,7 @@
   `--workdir <dir>` (task jail, default cwd).
 - Prompt: positional, `-`/stdin, or `--prompt-file <path>`.
 - `--system <text>` / `--system-file <path>`.
-- `--tools <csv>` allowlist; default read-only `read_file,list_dir,search_files`;
+- `--tools <csv>` allowlist; default all tools (read_file,list_dir,search_files,write_file,edit_file,ask_user,terminal,task);
   `all` allowed; `terminal` enables terminal opt-in; `task` enables sub-agents.
 - Permissions: default `ask always`; `--allow` = allow-all. No `--approval` argument, no
   conservative mode. Interactive approval prompt on TTY; in non-TTY approval requests are

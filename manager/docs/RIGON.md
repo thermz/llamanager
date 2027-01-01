@@ -7,6 +7,40 @@ app (`profiles/`, `backends/`, `agents/`, `agent-sessions/`) through
 
 Binary: `rigon` from crate `manager/cli` (`llamanager-cli`).
 
+## Installation (autoinstall)
+
+Run the script for your OS from the repository root:
+
+```bash
+# macOS / Linux
+./scripts/install_rigon.sh
+# optional: ./scripts/install_rigon.sh --workspace /path/to/llamanager --install-dir "$HOME/.local/bin"
+```
+
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts\install_rigon.ps1
+# optional: -Workspace C:\path\to\llamanager -InstallDir "$HOME\.local\bin"
+```
+
+What the installer does:
+
+- builds `rigon` in release mode (`cargo build --release -p llamanager-cli`);
+- installs `rigon` (or `rigon.exe`) to `~/.local/bin` (override with `--install-dir` /
+  `-InstallDir` or `RIGON_INSTALL_DIR`);
+- adds that directory to `PATH`;
+- persists the llamanager configuration workspace in the **`LLAMANAGER_WORKSPACE`**
+  environment variable (default: repository root), so `--llmg-workspace` can be omitted;
+- on macOS/Linux writes `~/.config/llamanager/rigon.env` and a managed block in the shell
+  rc files (`.zshenv`/`.zshrc`/`.bashrc`/`.profile`); on Windows sets User `Path` and
+  `LLAMANAGER_WORKSPACE`;
+- is idempotent: re-running updates the values without duplicating blocks.
+
+Open a new terminal (or source the env file) before using `rigon` from CLI/OpenCode.
+The configuration workspace (`LLAMANAGER_WORKSPACE`, `--llmg-workspace`) is where
+`profiles/`, `backends/`, `agents/`, `agent-sessions/` live; `--workdir` remains the
+task directory (default: current directory).
+
 ## Quick start
 
 ```bash
@@ -40,7 +74,7 @@ rigon -p minicpm5-15b-mlx --force-on --workdir "$PWD" \
 | `--stop-after` | Stop the local profile when `rigon` exits. Default: a runtime started by `rigon` stays warm (detached), matching the app's explicit-stop model. |
 | `PROMPT` / `-` / `--prompt-file <FILE>` | Prompt text, stdin, or a file. |
 | `--system <TEXT>` / `--system-file <FILE>` | System prompt override. Default: `DEFAULT_SYSTEM_PROMPT` from the agent crate. |
-| `--tools <CSV>` | Tool allowlist. Default: `read_file,list_dir,search_files`; `all` expands to all tools. `terminal` implies the opt-in terminal capability; `task` enables sub-agents (presets from `<workspace>/agents`). |
+| `--tools <CSV>` | Tool allowlist. Default: all tools (`read_file,list_dir,search_files,write_file,edit_file,ask_user,terminal,task`); `all` is an explicit alias. `terminal` enables the terminal tool; `task` enables sub-agents (presets from `<llmg-workspace>/agents`). |
 | `--allow` | Allow-all approval mode. **Default is ask always** (no `--approval` argument; conservative mode is not exposed by the CLI). |
 | `--max-turns <N>` | Model turn limit (default 16). |
 | `--timeout <SECS>` | Overall task timeout; cancels the turn and exits 4. |

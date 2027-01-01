@@ -41,7 +41,7 @@ const ALL_TOOLS: &[&str] = &[
     "terminal",
     "task",
 ];
-const DEFAULT_TOOLS: &[&str] = &["read_file", "list_dir", "search_files"];
+const DEFAULT_TOOLS: &[&str] = ALL_TOOLS;
 
 struct CliError {
     code: u8,
@@ -102,7 +102,7 @@ PROMPT / AGENT
         --system <TEXT>       System prompt override
         --system-file <FILE>  Read system prompt from a file
         --prompt-file <FILE>  Read the user prompt from a file
-        --tools <CSV>         Tool allowlist (default: read_file,list_dir,search_files; "all" allowed)
+        --tools <CSV>         Tool allowlist (default: all tools; "all" allowed)
         --allow               Allow all tool calls without asking (default is ask always)
         --max-turns <N>       Maximum model turns (default: 16)
         --timeout <SECS>      Overall task timeout
