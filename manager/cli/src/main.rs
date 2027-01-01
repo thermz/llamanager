@@ -86,12 +86,14 @@ const HELP: &str = r#"rigon — run bounded agentic tasks on a llamanager runtim
 
 USAGE:
     rigon -p <PROFILE> [OPTIONS] [PROMPT]
+    (--llmg-workspace = llamanager configuration workspace; --workdir = agent working dir)
     rigon -p <PROFILE> [OPTIONS] -              # read prompt from stdin
     rigon -p <PROFILE> [OPTIONS] --prompt-file FILE
 
 PROFILE / RUNTIME
     -p, --profile <ID>        Runtime profile id from the llamanager workspace (required)
-        --workspace <DIR>     llamanager workspace (default: $LLAMANAGER_WORKSPACE or app bootstrap)
+        --llmg-workspace <DIR>  llamanager configuration workspace (profiles/backends/agents);
+                                default: $LLAMANAGER_WORKSPACE or app bootstrap
         --workdir <DIR>       Task working directory and tool jail (default: current directory)
         --force-on            If the local profile is off, start it and wait until healthy
         --stop-after          Stop the local profile when rigon exits
@@ -207,7 +209,7 @@ fn parse_args() -> Result<Args, CliError> {
                 std::process::exit(0);
             }
             "-p" | "--profile" => profile = Some(take_value(&raw, &mut i, name, inline)?),
-            "--workspace" => workspace = Some(PathBuf::from(take_value(&raw, &mut i, name, inline)?)),
+            "--llmg-workspace" => workspace = Some(PathBuf::from(take_value(&raw, &mut i, name, inline)?)),
             "--workdir" => workdir = Some(PathBuf::from(take_value(&raw, &mut i, name, inline)?)),
             "--prompt-file" => prompt_file = Some(PathBuf::from(take_value(&raw, &mut i, name, inline)?)),
             "--system" => system = Some(take_value(&raw, &mut i, name, inline)?),
@@ -304,7 +306,7 @@ fn default_workspace() -> Result<PathBuf, CliError> {
         Some(b) => Ok(b.workspace),
         None => Err(CliError::new(
             EXIT_CONFIG,
-            "no workspace configured: pass --workspace, set LLAMANAGER_WORKSPACE, or choose one in llamanager",
+            "no llmg workspace configured: pass --llmg-workspace, set LLAMANAGER_WORKSPACE, or choose one in llamanager",
         )),
     }
 }

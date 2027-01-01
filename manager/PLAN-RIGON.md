@@ -97,7 +97,7 @@
 **Work** — new crate `manager/cli` (`llamanager-cli`, `[[bin]] name = "rigon"`).
 
 - Manual/clean argument parser with `--help`/`--version`.
-- `-p, --profile <id>` required; `--workspace <dir>` (default env/bootstrap workspace);
+- `-p, --profile <id>` required; `--llmg-workspace <dir>` (default env/bootstrap workspace);
   `--workdir <dir>` (task jail, default cwd).
 - Prompt: positional, `-`/stdin, or `--prompt-file <path>`.
 - `--system <text>` / `--system-file <path>`.
@@ -147,7 +147,7 @@
 - Docs: `manager/docs/RIGON.md` (usage, flags, exit codes, OpenCode examples, security
   notes), update `RIG-AGENT-HARNESS.md` (session storage moved to agent, bridge), README
   mention.
-- Run `cargo test --workspace`; live smoke against a running local profile if available.
+- Run `cargo test --llmg-workspace`; live smoke against a running local profile if available.
 
 **Exit criteria**
 

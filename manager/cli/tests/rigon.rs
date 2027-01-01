@@ -142,7 +142,7 @@ fn workspace(port: u16) -> tempfile::TempDir {
 
 fn rigon(root: &Path, args: &[&str], stdin: Option<&str>) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rigon"));
-    cmd.args(["--workspace", root.to_str().unwrap(), "-p", "p", "--workdir", root.to_str().unwrap()]);
+    cmd.args(["--llmg-workspace", root.to_str().unwrap(), "-p", "p", "--workdir", root.to_str().unwrap()]);
     cmd.args(args);
     if stdin.is_some() {
         cmd.stdin(std::process::Stdio::piped());

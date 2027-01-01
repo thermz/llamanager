@@ -34,7 +34,7 @@ rigon -p minicpm5-15b-mlx --force-on --workdir "$PWD" \
 | Option | Meaning |
 |---|---|
 | `-p, --profile <ID>` | Required. Profile id from the llamanager workspace. The profile carries model/alias, endpoint, dialect, options and capabilities. |
-| `--workspace <DIR>` | llamanager workspace root. Default: `$LLAMANAGER_WORKSPACE`, else the workspace stored by the desktop app bootstrap. |
+| `--llmg-workspace <DIR>` | llamanager configuration workspace root (`profiles/`, `backends/`, `agents/`, `agent-sessions/`). Default: `$LLAMANAGER_WORKSPACE`, else the workspace stored by the desktop app bootstrap. Distinct from `--workdir` (where the agent works). |
 | `--workdir <DIR>` | Task working directory and tool jail. Default: current directory. |
 | `--force-on` | If the local profile is off, start it through the core supervisor and wait for health. If the address already serves a healthy profile, it is treated as running. Remote targets (future) reject this flag. |
 | `--stop-after` | Stop the local profile when `rigon` exits. Default: a runtime started by `rigon` stays warm (detached), matching the app's explicit-stop model. |
