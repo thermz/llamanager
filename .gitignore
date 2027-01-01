@@ -32,3 +32,6 @@ Thumbs.db
 
 # Local-only customizations (ignored by git)
 /customizations/
+
+# Temporary development notes (never committed)
+/NEXT_DEVELOPMENT/

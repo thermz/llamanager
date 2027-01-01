@@ -77,6 +77,10 @@ Local assets are intentionally **not** tracked by git:
   diff previews, per-session approval policy, sub-agents exposed as a `task` tool with
   presets under `agents/`, and file-based session history with resume under
   `agent-sessions/` (see [`manager/docs/RIG-AGENT-HARNESS.md`](manager/docs/RIG-AGENT-HARNESS.md)).
+- **`rigon` CLI** (`manager/cli`): headless task CLI over the same runtime profiles and
+  agent engine (`-p <profile>`, `--force-on`, `--allow` or default ask-always, tools
+  allowlist, text/json/jsonl output, sessions). See
+  [`manager/docs/RIGON.md`](manager/docs/RIGON.md).
 
 See [`manager/SPEC.md`](manager/SPEC.md), the D2 runtime delta in
 [`manager/SPEC-D2.md`](manager/SPEC-D2.md) and [`manager/PLAN.md`](manager/PLAN.md) for the

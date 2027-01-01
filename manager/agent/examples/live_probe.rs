@@ -30,9 +30,15 @@ fn main() {
         port,
         model,
         dialect: if adapter == "llama.cpp" { RuntimeDialect::LlamaCpp } else { RuntimeDialect::OpenAiCompatible },
-        workspace,
-        system_prompt: "You are a helpful agentic assistant working inside the user's local workspace. Use the provided tools to inspect files when needed, and answer concisely. All tool paths are confined to the workspace.".into(),
+        presets_dir: workspace.join("agents"),
+        workspace: workspace.clone(),
+        system_prompt: llamanager_agent::DEFAULT_SYSTEM_PROMPT.into(),
         max_turns: 10,
+        max_tokens: None,
+        max_depth: 1,
+        terminal_enabled: false,
+        approval_mode: llamanager_agent::ApprovalMode::AskAlways,
+        enabled_tools: None,
     };
     let session = match AgentSession::spawn(config) {
         Ok(s) => s,

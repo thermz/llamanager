@@ -1,0 +1,20 @@
+[package]
+name = "llamanager-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "rigon — run bounded agentic tasks on llamanager runtime profiles"
+
+[[bin]]
+name = "rigon"
+path = "src/main.rs"
+
+[dependencies]
+llamanager-core = { path = "../core" }
+llamanager-agent = { path = "../agent" }
+llamanager-bridge = { path = "../bridge" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

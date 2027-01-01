@@ -1494,15 +1494,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "convert_case"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "affbf0190ed2caf063e3def54ff444b449371d55c58e513a95ab98eca50adb49"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2511,7 +2502,7 @@ version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "799a97264921d8623a957f6c3b9011f3b5492f557bbb7a5a19b7fa6d06ba8dcb"
 dependencies = [
- "convert_case 0.10.0",
+ "convert_case",
  "proc-macro2",
  "quote",
  "rustc_version",
@@ -5545,6 +5536,7 @@ dependencies = [
  "i-slint-backend-testing",
  "libc",
  "llamanager-agent",
+ "llamanager-bridge",
  "llamanager-core",
  "png 0.17.16",
  "rfd",
@@ -5559,9 +5551,8 @@ name = "llamanager-agent"
 version = "0.1.0"
 dependencies = [
  "futures",
- "llamanager-core",
+ "llamanager-persist",
  "rig",
- "schemars 1.2.3",
  "serde",
  "serde_json",
  "similar",
@@ -5570,16 +5561,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "llamanager-bridge"
+version = "0.1.0"
+dependencies = [
+ "llamanager-agent",
+ "llamanager-core",
+ "serde_json",
+]
+
+[[package]]
+name = "llamanager-cli"
+version = "0.1.0"
+dependencies = [
+ "llamanager-agent",
+ "llamanager-bridge",
+ "llamanager-core",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "llamanager-core"
 version = "0.1.0"
 dependencies = [
  "dirs 7.0.0",
  "libc",
+ "llamanager-persist",
  "notify",
  "serde",
  "serde_json",
  "tempfile",
  "unicode-normalization",
+]
+
+[[package]]
+name = "llamanager-persist"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -7869,7 +7890,6 @@ dependencies = [
  "rig-agent",
  "rig-cassette",
  "rig-core",
- "rig-derive",
  "rig-fastembed",
  "rig-helixdb",
  "rig-lancedb",
@@ -7891,7 +7911,6 @@ dependencies = [
  "http",
  "indexmap 2.15.0",
  "rig-core",
- "rig-derive",
  "rig-memory",
  "schemars 1.2.3",
  "serde",
@@ -7933,7 +7952,6 @@ dependencies = [
  "mime",
  "mime_guess",
  "ordered-float",
- "rig-derive",
  "rig-http",
  "rig-reqwest",
  "rig-tungstenite",
@@ -7947,19 +7965,6 @@ dependencies = [
  "url",
  "uuid",
  "web-time",
-]
-
-[[package]]
-name = "rig-derive"
-version = "0.47.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "470c414a9b856a1c9ae0f556fd3910ec16749f1af9041462175e003ab27cd268"
-dependencies = [
- "convert_case 0.11.0",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]

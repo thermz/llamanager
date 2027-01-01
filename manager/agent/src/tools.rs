@@ -114,6 +114,8 @@ pub struct ToolRuntime {
     pub parent_prompt: String,
     pub max_depth: usize,
     pub depth: usize,
+    pub max_tokens: u64,
+    pub presets_dir: PathBuf,
 }
 
 impl ToolRuntime {
@@ -843,8 +845,7 @@ struct TaskArgs {
     prompt: String,
 }
 
-fn load_preset(workspace: &Path, name: &str) -> Result<Option<SubagentPreset>, String> {
-    let dir = workspace.join("agents");
+fn load_preset(dir: &Path, name: &str) -> Result<Option<SubagentPreset>, String> {
     let path = dir.join(format!("{name}.json"));
     if !path.is_file() {
         return Ok(None);
@@ -855,8 +856,7 @@ fn load_preset(workspace: &Path, name: &str) -> Result<Option<SubagentPreset>, S
     Ok(Some(preset))
 }
 
-fn preset_names(workspace: &Path) -> Vec<String> {
-    let dir = workspace.join("agents");
+fn preset_names(dir: &Path) -> Vec<String> {
     let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = rd
         .flatten()
@@ -874,7 +874,7 @@ fn preset_names(workspace: &Path) -> Vec<String> {
 }
 
 fn task_tool(runtime: ToolRuntime) -> Result<DynamicTool, rig::message::EmptyToolName> {
-    let presets = preset_names(&runtime.workspace);
+    let presets = preset_names(&runtime.presets_dir);
     let preset_hint = if presets.is_empty() {
         "No presets are defined in agents/; omit preset to run a generic worker.".to_string()
     } else {
@@ -907,10 +907,10 @@ fn task_tool(runtime: ToolRuntime) -> Result<DynamicTool, rig::message::EmptyToo
                 }
                 let preset_name = args.preset.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 let preset = match preset_name {
-                    Some(name) => match load_preset(&runtime.workspace, name).map_err(tool_error)? {
+                    Some(name) => match load_preset(&runtime.presets_dir, name).map_err(tool_error)? {
                         Some(p) => Some(p),
                         None => {
-                            let names = preset_names(&runtime.workspace);
+                            let names = preset_names(&runtime.presets_dir);
                             let hint = if names.is_empty() {
                                 "no presets are defined in agents/".to_string()
                             } else {
@@ -938,7 +938,7 @@ fn task_tool(runtime: ToolRuntime) -> Result<DynamicTool, rig::message::EmptyToo
                 );
                 let agent = AgentBuilder::new(model)
                     .preamble(system_prompt)
-                    .max_tokens(crate::AGENT_MAX_TOKENS)
+                    .max_tokens(runtime.max_tokens.max(1))
                     .dynamic_tools(child_tools)
                     .default_max_turns(max_turns)
                     .build();
@@ -1083,30 +1083,6 @@ pub fn build_tools(
         tools.push(task_tool(runtime)?);
     }
     Ok(tools)
-}
-
-/// The read-only tool set offered to the model in D5 (kept for tests/backwards use).
-pub fn read_only_tools(workspace: &Path) -> Result<Vec<DynamicTool>, rig::message::EmptyToolName> {
-    let runtime = ToolRuntime {
-        workspace: workspace.to_path_buf(),
-        policy: Arc::new(Mutex::new(PolicyState::default())),
-        pending_approvals: Arc::new(Mutex::new(HashMap::new())),
-        pending_questions: Arc::new(Mutex::new(HashMap::new())),
-        events: {
-            let (tx, _rx) = std::sync::mpsc::channel();
-            tx
-        },
-        counter: Arc::new(AtomicU64::new(0)),
-        scope: String::new(),
-        host: String::new(),
-        port: 0,
-        dialect: RuntimeDialect::OpenAiCompatible,
-        model: String::new(),
-        parent_prompt: String::new(),
-        max_depth: 0,
-        depth: 0,
-    };
-    build_tools(runtime, Some(&["read_file".into(), "list_dir".into(), "search_files".into()]))
 }
 
 #[cfg(test)]

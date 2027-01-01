@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "agent", "ui", "tools/fake-llama-server"]
+members = ["core", "agent", "persist", "bridge", "ui", "cli", "tools/fake-llama-server"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,9 +1,10 @@
-//! File-based agent session history (D8).
+//! Agent session domain: schema and file-based persistence (D8 / PLAN-RIGON P1).
 //!
-//! One JSON file per session under `<workspace>/agent-sessions/<id>.json`. The transcript is
-//! a plain list of timeline bubbles for rendering; `history` holds the serialized Rig
-//! messages used to resume the conversation. Writes are atomic; corrupt or unknown-schema
-//! files are skipped without hiding valid ones.
+//! The agent crate owns *what* a session is (schema, transcript entries, Rig history,
+//! title/id rules, rename/delete/load/save). The storage directory is injected by the
+//! caller (the bridge supplies `<workspace>/agent-sessions`), so the crate does not know
+//! the llamanager workspace layout. Bytes are written with the neutral
+//! `llamanager-persist` atomic helper. Corrupt or unknown-schema files are skipped.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,16 +13,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::atomic::write_json_atomic;
+use llamanager_persist::write_json_atomic;
 
-pub const AGENT_SESSIONS_DIR: &str = "agent-sessions";
 pub const AGENT_SESSION_SCHEMA_VERSION: u32 = 1;
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// One persisted timeline bubble (mirrors the Slint `AgentBubble` plus ids/scope).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SavedAgentBubble {
+pub struct AgentTranscriptEntry {
     #[serde(default)]
     pub id: String,
     pub kind: String,
@@ -39,8 +39,6 @@ pub struct SavedAgentBubble {
     pub thinking: String,
     #[serde(default)]
     pub thinking_label: String,
-    #[serde(default)]
-    pub thinking_streaming: bool,
     #[serde(default)]
     pub scope: String,
 }
@@ -72,7 +70,7 @@ pub struct AgentSessionFile {
     #[serde(default)]
     pub history: Option<serde_json::Value>,
     #[serde(default)]
-    pub bubbles: Vec<SavedAgentBubble>,
+    pub bubbles: Vec<AgentTranscriptEntry>,
 }
 
 fn default_approval_mode() -> String {
@@ -95,7 +93,7 @@ pub fn now_secs() -> u64 {
 }
 
 /// Generates a unique, slug-safe session id.
-pub fn new_session_id(root: &Path) -> String {
+pub fn new_session_id(dir: &Path) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -103,7 +101,7 @@ pub fn new_session_id(root: &Path) -> String {
     loop {
         let n = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
         let id = format!("session-{millis}-{n}");
-        if !session_path(root, &id).exists() {
+        if !session_path(dir, &id).exists() {
             return id;
         }
     }
@@ -125,18 +123,13 @@ fn valid_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn sessions_dir(root: &Path) -> PathBuf {
-    root.join(AGENT_SESSIONS_DIR)
-}
-
-fn session_path(root: &Path, id: &str) -> PathBuf {
-    sessions_dir(root).join(format!("{id}.json"))
+fn session_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
 }
 
 /// Loads every valid session, newest first. Corrupt/unknown-schema files are ignored.
-pub fn load_sessions(root: &Path) -> Vec<AgentSessionFile> {
-    let dir = sessions_dir(root);
-    let Ok(rd) = fs::read_dir(&dir) else { return Vec::new() };
+pub fn load_sessions(dir: &Path) -> Vec<AgentSessionFile> {
+    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     let mut sessions: Vec<AgentSessionFile> = rd
         .flatten()
         .filter_map(|entry| {
@@ -160,8 +153,8 @@ pub fn load_sessions(root: &Path) -> Vec<AgentSessionFile> {
 }
 
 /// Summaries for the UI session list, newest first.
-pub fn list_summaries(root: &Path) -> Vec<AgentSessionSummary> {
-    load_sessions(root)
+pub fn list_summaries(dir: &Path) -> Vec<AgentSessionSummary> {
+    load_sessions(dir)
         .into_iter()
         .map(|s| AgentSessionSummary {
             id: s.id,
@@ -174,11 +167,11 @@ pub fn list_summaries(root: &Path) -> Vec<AgentSessionSummary> {
 }
 
 /// Loads one session file by id.
-pub fn load_session(root: &Path, id: &str) -> Result<AgentSessionFile, String> {
+pub fn load_session(dir: &Path, id: &str) -> Result<AgentSessionFile, String> {
     if !valid_id(id) {
         return Err("invalid session id".to_string());
     }
-    let path = session_path(root, id);
+    let path = session_path(dir, id);
     let text = fs::read_to_string(&path).map_err(|e| format!("cannot read session '{id}': {e}"))?;
     let file: AgentSessionFile =
         serde_json::from_str(&text).map_err(|e| format!("invalid session '{id}': {e}"))?;
@@ -189,20 +182,20 @@ pub fn load_session(root: &Path, id: &str) -> Result<AgentSessionFile, String> {
 }
 
 /// Writes one session atomically (creates `agent-sessions/` if needed).
-pub fn save_session(root: &Path, file: &AgentSessionFile) -> Result<(), String> {
+pub fn save_session(dir: &Path, file: &AgentSessionFile) -> Result<(), String> {
     if !valid_id(&file.id) {
         return Err("invalid session id".to_string());
     }
-    write_json_atomic(&session_path(root, &file.id), file)
+    write_json_atomic(&session_path(dir, &file.id), file)
         .map_err(|e| format!("cannot save session '{}': {e}", file.id))
 }
 
 /// Deletes a session file. Deleting a missing session is not an error.
-pub fn delete_session(root: &Path, id: &str) -> Result<(), String> {
+pub fn delete_session(dir: &Path, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err("invalid session id".to_string());
     }
-    let path = session_path(root, id);
+    let path = session_path(dir, id);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -211,11 +204,11 @@ pub fn delete_session(root: &Path, id: &str) -> Result<(), String> {
 }
 
 /// Renames a session (loads, updates the title/updated_at, writes atomically).
-pub fn rename_session(root: &Path, id: &str, title: &str) -> Result<AgentSessionFile, String> {
-    let mut file = load_session(root, id)?;
+pub fn rename_session(dir: &Path, id: &str, title: &str) -> Result<AgentSessionFile, String> {
+    let mut file = load_session(dir, id)?;
     file.title = title.trim().chars().take(80).collect();
     file.updated_at = now_secs();
-    save_session(root, &file)?;
+    save_session(dir, &file)?;
     Ok(file)
 }
 
@@ -238,7 +231,7 @@ mod tests {
             terminal_enabled: false,
             approval_mode: "conservative".into(),
             history: Some(serde_json::json!([{"role": "user"}])),
-            bubbles: vec![SavedAgentBubble {
+            bubbles: vec![AgentTranscriptEntry {
                 id: String::new(),
                 kind: "user".into(),
                 title: String::new(),
@@ -248,7 +241,6 @@ mod tests {
                 state: "done".into(),
                 thinking: String::new(),
                 thinking_label: String::new(),
-                thinking_streaming: false,
                 scope: String::new(),
             }],
         }
@@ -276,7 +268,7 @@ mod tests {
     fn corrupt_and_unknown_schema_are_skipped() {
         let dir = tempfile::tempdir().unwrap();
         save_session(dir.path(), &sample("good")).unwrap();
-        let sessions = dir.path().join(AGENT_SESSIONS_DIR);
+        let sessions = dir.path();
         fs::write(sessions.join("bad.json"), "{not json").unwrap();
         let mut old = sample("old");
         old.schema_version = 99;

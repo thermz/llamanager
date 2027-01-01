@@ -1,24 +1,37 @@
-# Rig agent harness (D5–D9)
+# Rig agent harness (D5–D9, PLAN-RIGON)
 
 The in-app agentic harness of llamanager is built on **Rig 0.47.2** (`rig` crate with
-`default-features = false`, features `agent`, `reqwest`, `rustls`, `derive`). It lives in
-the workspace crate `manager/agent` (`llamanager-agent`); `core` and the Slint UI never
-import Rig types.
+`default-features = false`, features `agent`, `reqwest`, `rustls`). It lives in the
+workspace crate `manager/agent` (`llamanager-agent`), which is UI-free and has no
+dependency on `llamanager-core`: it owns the Rig loop, tools, policy, model resolution and
+the agent session domain. `manager/bridge` (`llamanager-bridge`) is the stateless adapter
+that translates a llamanager runtime profile/target into an `AgentConfig` and exposes the
+shared session directory; `manager/cli` (`rigon`) is the task CLI using the same bridge.
 
 ## Architecture
 
 ```text
 Slint AgentWindow (ui/ui/agent.slint)
         │ Actions / App properties, 40 ms timer draining a channel
-llamanager-agent  (manager/agent)
+llamanager-bridge (manager/bridge, stateless adapter)
+  ├── profile/target → AgentConfig (dialect, model alias, workdir, options)
+  ├── sessions_dir(workspace) / presets_dir(workspace)
+  └── TargetKind (Local now, Remote future)
+        │
+        ▼
+llamanager-agent  (manager/agent; no dependency on core/UI)
   AgentSession thread + tokio current-thread runtime
   ├── model factory: Chat Completions wire per runtime
+  ├── model id resolution (alias or GET /v1/models)
   ├── tool set + approval/question bridge
-  ├── sub-agent `task` tool (depth 1)
-  └── Rig message history snapshot for resume
+  ├── sub-agent `task` tool (configurable depth)
+  ├── Rig message history snapshot for resume
+  └── session domain: schema + store (directory injected)
         │
         ▼  HTTP /v1/chat/completions (OpenAI-compatible)
 llama.cpp · Fermion · MLX-VLM profile running in llamanager
+
+Also consumed by: Slint AgentWindow (via controller) and `rigon` CLI (via bridge).
 ```
 
 ### Model factory
@@ -97,8 +110,9 @@ Optional presets live in `<workspace>/agents/<id>.json`:
 
 ## Session history (D8)
 
-One JSON file per session in `<workspace>/agent-sessions/<id>.json`, written atomically
-via `llamanager_core::atomic::write_json_atomic`. Schema v1:
+One JSON file per session in `<workspace>/agent-sessions/<id>.json`. The schema and store
+live in `llamanager-agent::session` (domain ownership); the bridge supplies the directory
+and the neutral `llamanager-persist` crate performs atomic JSON writes. Schema v1:
 
 ```json
 {
@@ -115,7 +129,7 @@ via `llamanager_core::atomic::write_json_atomic`. Schema v1:
   "terminal_enabled": false,
   "approval_mode": "conservative",
   "history": [ /* serialized Rig messages for Agent::resume */ ],
-  "bubbles": [ /* timeline items: user/assistant/tool/error/approval/question + scope */ ]
+  "bubbles": [ /* transcript entries: user/assistant/thinking/tool/error/approval/question + scope; UI-only fields are not persisted */ ]
 }
 ```
 

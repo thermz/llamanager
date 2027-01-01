@@ -13,9 +13,6 @@ use slint::{
 };
 
 use llamanager_core::adapter::fermion::{discover_downloaded_models, DownloadedFermionModel};
-use llamanager_core::agent_store::{
-    self, AgentSessionFile, AgentSessionSummary, SavedAgentBubble, AGENT_SESSION_SCHEMA_VERSION,
-};
 use llamanager_core::adapter::mlx_vlm;
 use llamanager_core::adapter::{Adapter, AdapterRegistry, ModelSourceKind, OptionSchema};
 use llamanager_core::bootstrap::{self, default_workspace_proposal};
@@ -23,8 +20,11 @@ use llamanager_core::chat::{
     self, ChatEvent, ChatParams, ChatRequest, ChatStream, Conversation, ResponseStats,
 };
 use llamanager_agent::{
-    AgentConfig, AgentEvent, AgentSession, ApprovalDecision, ApprovalMode, RuntimeDialect,
+    session, AgentEvent, AgentSession, AgentSessionFile, AgentSessionSummary,
+    AgentTranscriptEntry, ApprovalDecision, ApprovalMode, AGENT_SESSION_SCHEMA_VERSION,
+    DEFAULT_SYSTEM_PROMPT,
 };
+use llamanager_bridge::{agent_config_for_target, presets_dir, sessions_dir, AgentOptions};
 use llamanager_core::discovery::{
     DiscoveryContext, DiscoveryEngine, PortConflicts, TemporaryProfile,
 };
@@ -58,8 +58,6 @@ const RUNTIME_TICK: Duration = Duration::from_millis(500);
 const CHAT_TICK: Duration = Duration::from_millis(40);
 /// How often the UI drains agent session events while a turn is running (D5).
 const AGENT_TICK: Duration = Duration::from_millis(40);
-/// Default system prompt of the in-app agent harness (D5).
-const AGENT_SYSTEM_PROMPT: &str = "You are a helpful agentic assistant working inside the user's local workspace. Use the provided tools to inspect files when needed, and answer concisely. All tool paths are confined to the workspace.";
 /// Sidebar width limits of the chat window splitter (logical pixels).
 const CHAT_SIDEBAR_MIN: f32 = 260.0;
 const CHAT_SIDEBAR_MAX: f32 = 560.0;
@@ -3760,7 +3758,7 @@ impl Controller {
         }
     }
 
-    fn saved_bubble_to_ui(b: &SavedAgentBubble) -> AgentBubble {
+    fn saved_bubble_to_ui(b: &AgentTranscriptEntry) -> AgentBubble {
         let mut state = b.state.clone();
         if state == "streaming" || state == "pending" || state == "running" {
             state = "cancelled".to_string();
@@ -3787,13 +3785,13 @@ impl Controller {
         }
     }
 
-    fn saved_bubbles_to_ui(bubbles: &[SavedAgentBubble]) -> Vec<AgentBubble> {
+    fn saved_bubbles_to_ui(bubbles: &[AgentTranscriptEntry]) -> Vec<AgentBubble> {
         let mut out = Vec::new();
         for b in bubbles {
             // Older session files kept thinking attached to the assistant bubble; split it
             // into a chronological thinking step before the answer.
             if b.kind == "assistant" && !b.thinking.is_empty() {
-                let mut t = Self::saved_bubble_to_ui(&SavedAgentBubble {
+                let mut t = Self::saved_bubble_to_ui(&AgentTranscriptEntry {
                     kind: "thinking".into(),
                     title: String::new(),
                     text: b.thinking.clone(),
@@ -3802,7 +3800,6 @@ impl Controller {
                     state: "done".into(),
                     thinking: String::new(),
                     thinking_label: format!("{} chars", b.thinking.chars().count()),
-                    thinking_streaming: false,
                     scope: b.scope.clone(),
                     id: String::new(),
                 });
@@ -3820,8 +3817,8 @@ impl Controller {
         out
     }
 
-    fn ui_bubble_to_saved(b: &AgentBubble) -> SavedAgentBubble {
-        SavedAgentBubble {
+    fn ui_bubble_to_saved(b: &AgentBubble) -> AgentTranscriptEntry {
+        AgentTranscriptEntry {
             id: b.id.to_string(),
             kind: b.kind.to_string(),
             title: b.title.to_string(),
@@ -3831,7 +3828,6 @@ impl Controller {
             state: b.state.to_string(),
             thinking: b.thinking.to_string(),
             thinking_label: b.thinking_label.to_string(),
-            thinking_streaming: b.thinking_streaming,
             scope: b.scope.to_string(),
         }
     }
@@ -3915,7 +3911,7 @@ impl Controller {
 
     fn refresh_agent_sessions_list(&mut self) {
         let Some(ws) = self.workspace.clone() else { return };
-        self.agent_sessions = agent_store::list_summaries(&ws.root);
+        self.agent_sessions = session::list_summaries(&sessions_dir(&ws.root));
         let rows: Vec<AgentSessionRow> = self
             .agent_sessions
             .iter()
@@ -3954,15 +3950,18 @@ impl Controller {
         let Some(ws) = self.workspace.clone() else {
             return Err("No workspace".to_string());
         };
-        let config = AgentConfig {
-            host: target.host.clone(),
-            port: target.port,
-            model: target.alias.clone(),
-            dialect: RuntimeDialect::for_adapter_id(&target.adapter_id),
-            workspace: ws.root.clone(),
-            system_prompt: AGENT_SYSTEM_PROMPT.to_string(),
-            max_turns: 16,
-        };
+        let mut options = AgentOptions::default();
+        options.terminal_enabled = self.agent_policy_terminal;
+        options.approval_mode = self.agent_policy_mode;
+        options.presets_dir = presets_dir(&ws.root);
+        let config = agent_config_for_target(
+            &target.host,
+            target.port,
+            target.alias.clone(),
+            &target.adapter_id,
+            &ws.root,
+            options,
+        );
         let session = AgentSession::spawn_with_history(config, self.agent_history_snapshot.clone())
             .map_err(|e| e.to_string())?;
         session.set_terminal_enabled(self.agent_policy_terminal);
@@ -4003,7 +4002,7 @@ impl Controller {
         }
         if self.agent_session_title.trim().is_empty() {
             if let Some(first) = self.agent_bubbles.iter().find(|b| b.kind == "user") {
-                self.agent_session_title = agent_store::title_from_prompt(&first.text);
+                self.agent_session_title = session::title_from_prompt(&first.text);
             }
         }
         let history = self
@@ -4011,7 +4010,7 @@ impl Controller {
             .as_ref()
             .and_then(|s| s.history_json())
             .or_else(|| self.agent_history_snapshot.clone());
-        let now = agent_store::now_secs();
+        let now = session::now_secs();
         if self.agent_created_at == 0 {
             self.agent_created_at = now;
         }
@@ -4026,13 +4025,13 @@ impl Controller {
             profile_name: target.name.clone(),
             adapter_id: target.adapter_id.clone(),
             model: target.alias.clone().unwrap_or_default(),
-            system_prompt: AGENT_SYSTEM_PROMPT.to_string(),
+            system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
             terminal_enabled: self.agent_policy_terminal,
             approval_mode: self.agent_policy_mode.as_str().to_string(),
             history,
             bubbles: self.agent_bubbles.iter().map(Self::ui_bubble_to_saved).collect(),
         };
-        if let Err(e) = agent_store::save_session(&ws.root, &file) {
+        if let Err(e) = session::save_session(&sessions_dir(&ws.root), &file) {
             self.toast(format!("Could not save agent session: {e}"), true);
         } else {
             self.refresh_agent_sessions_list();
@@ -4063,8 +4062,8 @@ impl Controller {
         self.agent_session = None;
         self.agent_timer.stop();
         self.reset_agent_session_fields();
-        self.agent_session_id = agent_store::new_session_id(&ws.root);
-        let now = agent_store::now_secs();
+        self.agent_session_id = session::new_session_id(&sessions_dir(&ws.root));
+        let now = session::now_secs();
         self.agent_created_at = now;
         self.agent_updated_at = now;
         self.agent_ready = self.agent_target_running();
@@ -4247,7 +4246,7 @@ impl Controller {
             return;
         }
         if self.agent_session_title.trim().is_empty() {
-            self.agent_session_title = agent_store::title_from_prompt(&text);
+            self.agent_session_title = session::title_from_prompt(&text);
         }
         self.agent_bubbles.push(Self::agent_bubble("user", "", &text));
         self.agent_turn_active = true;
@@ -4369,9 +4368,10 @@ impl Controller {
         if title.is_empty() {
             return;
         }
-        let path = ws.root.join(agent_store::AGENT_SESSIONS_DIR).join(format!("{}.json", self.agent_session_id));
+        let dir = sessions_dir(&ws.root);
+        let path = dir.join(format!("{}.json", self.agent_session_id));
         if path.exists() {
-            match agent_store::rename_session(&ws.root, &self.agent_session_id, &title) {
+            match session::rename_session(&dir, &self.agent_session_id, &title) {
                 Ok(file) => {
                     self.agent_session_title = file.title;
                     self.agent_updated_at = file.updated_at;
@@ -4392,7 +4392,7 @@ impl Controller {
         if id.is_empty() {
             return;
         }
-        if let Err(e) = agent_store::delete_session(&ws.root, &id) {
+        if let Err(e) = session::delete_session(&sessions_dir(&ws.root), &id) {
             self.toast(format!("Could not delete session: {e}"), true);
             return;
         }
@@ -4408,7 +4408,7 @@ impl Controller {
         self.persist_agent_session();
         self.agent_session = None;
         self.agent_timer.stop();
-        let file = match agent_store::load_session(&ws.root, &id) {
+        let file = match session::load_session(&sessions_dir(&ws.root), &id) {
             Ok(f) => f,
             Err(e) => {
                 self.toast(format!("Cannot open session: {e}"), true);

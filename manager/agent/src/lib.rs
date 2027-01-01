@@ -1,18 +1,25 @@
-//! Rig-powered agentic harness for llamanager (D5–D7).
+//! Rig-powered agentic engine and agent session domain (D5–D8 / PLAN-RIGON P1).
 //!
-//! This crate is the only place that knows Rig. It exposes a small, Slint-free API:
-//! [`AgentSession::spawn`] starts a worker thread with a tokio current-thread runtime, and
-//! the UI drains [`AgentEvent`] items from a standard channel.
+//! This crate owns the agentic loop, tools, approval policy, sub-agents, events, model
+//! resolution and the session domain (schema + file store). It is UI-free and does not
+//! depend on llamanager-core: callers hand it an explicit [`AgentConfig`] and a session
+//! directory. [`AgentSession::spawn`] starts a worker thread with a tokio current-thread
+//! runtime; consumers drain [`AgentEvent`] from a standard channel (sync or async).
 
-pub mod tools;
+mod tools;
+pub mod session;
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+
+use tools::{PolicyState, ToolRuntime};
 
 use futures::StreamExt;
 use rig::agent::{AgentBuilder, MultiTurnStreamItem};
@@ -25,13 +32,19 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::sync::oneshot;
 
-pub use tools::{ApprovalDecision, ApprovalMode, PolicyState, SubagentPreset, ToolRuntime};
+pub use session::{
+    AgentSessionFile, AgentSessionSummary, AgentTranscriptEntry, AGENT_SESSION_SCHEMA_VERSION,
+};
+pub use tools::{ApprovalDecision, ApprovalMode, SubagentPreset};
 
 /// Requested output-token budget for an agent completion (single model turn). Chat profiles
 /// often cap `max_tokens` at 4096 for short replies; that is too small for a single large
 /// `write_file` tool call (for example generating a full HTML page), so the agent requests
 /// its own larger budget per request (the server still clamps to the model context).
 pub(crate) const AGENT_MAX_TOKENS: u64 = 32_768;
+
+/// Default system prompt used by the desktop app and the CLI when none is supplied.
+pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful agentic assistant working inside the user's local workspace. Use the provided tools to inspect files when needed, and answer concisely. All tool paths are confined to the workspace.";
 
 /// Which OpenAI-compatible dialect to use for the running profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +74,18 @@ pub struct AgentConfig {
     pub workspace: PathBuf,
     pub system_prompt: String,
     pub max_turns: usize,
+    /// Output-token budget per model call; `None` uses the agent default (32 768).
+    pub max_tokens: Option<u64>,
+    /// Maximum sub-agent nesting depth; `0` disables the `task` tool.
+    pub max_depth: usize,
+    /// Whether the opt-in `terminal` tool is offered.
+    pub terminal_enabled: bool,
+    /// Initial approval policy for the session.
+    pub approval_mode: ApprovalMode,
+    /// Optional tool allowlist; `None` offers every enabled tool (app default).
+    pub enabled_tools: Option<Vec<String>>,
+    /// Directory holding optional sub-agent preset JSON files.
+    pub presets_dir: PathBuf,
 }
 
 /// Events emitted by a running agent session.
@@ -152,7 +177,11 @@ impl AgentSession {
             }
         }
         let history = Arc::new(Mutex::new(initial_history));
-        let policy = Arc::new(Mutex::new(PolicyState::default()));
+        let policy = Arc::new(Mutex::new(PolicyState {
+            terminal_enabled: config.terminal_enabled,
+            approval_mode: config.approval_mode,
+            session_allowed: std::collections::HashSet::new(),
+        }));
         let pending_approvals = Arc::new(Mutex::new(HashMap::new()));
         let pending_questions = Arc::new(Mutex::new(HashMap::new()));
         let shared = Arc::new(SessionShared {
@@ -194,8 +223,7 @@ impl AgentSession {
                                         let port = config.port;
                                         let alias = config.model.clone();
                                         match tokio::task::spawn_blocking(move || {
-                                            let cancel = llamanager_core::chat::CancelHandle::new();
-                                            llamanager_core::chat::resolve_model(&host, port, alias.as_deref(), &cancel)
+                                            resolve_model(&host, port, alias.as_deref())
                                         })
                                         .await
                                         {
@@ -312,6 +340,87 @@ impl Drop for AgentSession {
     }
 }
 
+
+/// Resolves the `model` field of an agent request: the profile alias when present,
+/// otherwise the first model id from `GET /v1/models` (same contract as the desktop Chat).
+pub(crate) fn resolve_model(host: &str, port: u16, alias: Option<&str>) -> Result<String, String> {
+    if let Some(alias) = alias.map(str::trim).filter(|a| !a.is_empty()) {
+        return Ok(alias.to_string());
+    }
+    let target = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let addr = target
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve {target}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("cannot resolve {target}"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("cannot connect to {target}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let request = format!(
+        "GET /v1/models HTTP/1.1\r\nHost: {target}\r\nUser-Agent: llamanager-agent\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("cannot send /v1/models request: {e}"))?;
+    let mut bytes = Vec::new();
+    stream
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read /v1/models response: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&text);
+    // Handle chunked transfer encoding if present: strip chunk size lines.
+    let decoded = if text.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_chunked(body)
+    } else {
+        body.to_string()
+    };
+    first_model_id(&decoded).ok_or_else(|| "GET /v1/models returned no model id".to_string())
+}
+
+fn decode_chunked(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some((size_line, after)) = rest.split_once("\r\n") {
+        let Ok(size) = usize::from_str_radix(size_line.trim(), 16) else { break };
+        if size == 0 {
+            break;
+        }
+        if after.len() < size {
+            out.push_str(after);
+            break;
+        }
+        out.push_str(&after[..size]);
+        rest = after[size..].strip_prefix("\r\n").unwrap_or(&after[size..]);
+    }
+    out
+}
+
+fn first_model_id(json_text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json_text.trim()).ok()?;
+    if let Some(items) = value.get("data").and_then(|v| v.as_array()) {
+        for item in items {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    if let Some(items) = value.get("models").and_then(|v| v.as_array()) {
+        for item in items {
+            for key in ["name", "model", "id"] {
+                if let Some(id) = item.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn build_model_for(
     host: &str,
     port: u16,
@@ -364,10 +473,12 @@ async fn run_turn(
         dialect: config.dialect,
         model: model.to_string(),
         parent_prompt: config.system_prompt.clone(),
-        max_depth: 1,
+        max_depth: config.max_depth,
         depth: 0,
+        max_tokens: config.max_tokens.unwrap_or(AGENT_MAX_TOKENS).max(1),
+        presets_dir: config.presets_dir.clone(),
     };
-    let tools = match tools::build_tools(runtime, None) {
+    let tools = match tools::build_tools(runtime, config.enabled_tools.as_deref()) {
         Ok(t) => t,
         Err(e) => {
             let _ = events.send(AgentEvent::Error { message: format!("cannot build tools: {e}") });
@@ -378,7 +489,7 @@ async fn run_turn(
     let model = build_model(config, model);
     let mut builder = AgentBuilder::new(model)
         .preamble(config.system_prompt.clone())
-        .max_tokens(AGENT_MAX_TOKENS)
+        .max_tokens(config.max_tokens.unwrap_or(AGENT_MAX_TOKENS).max(1))
         .dynamic_tools(tools);
     if config.max_turns > 0 {
         builder = builder.default_max_turns(config.max_turns);

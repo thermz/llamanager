@@ -11,6 +11,7 @@ name = "llamanager_core"
 path = "src/lib.rs"
 
 [dependencies]
+llamanager-persist = { path = "../persist" }
 dirs = "7"
 notify = "9"
 serde = { version = "1", features = ["derive"] }

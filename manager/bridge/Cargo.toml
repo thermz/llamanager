@@ -1,0 +1,16 @@
+[package]
+name = "llamanager-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Stateless adapter translating llamanager runtime profiles into agent configuration"
+
+[lib]
+name = "llamanager_bridge"
+path = "src/lib.rs"
+
+[dependencies]
+llamanager-core = { path = "../core" }
+llamanager-agent = { path = "../agent" }
+serde_json = "1"

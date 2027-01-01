@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use super::tools::ApprovalDecision;
+use crate::ApprovalDecision;
 use super::*;
 
 fn read_request(stream: &mut TcpStream) -> String {
@@ -128,9 +128,15 @@ fn test_config(port: u16, workspace: PathBuf) -> AgentConfig {
         port,
         model: Some("test-model".into()),
         dialect: RuntimeDialect::OpenAiCompatible,
-        workspace,
+        presets_dir: workspace.join("agents"),
+        workspace: workspace.clone(),
         system_prompt: "You are a test agent.".into(),
         max_turns: 6,
+        max_tokens: None,
+        max_depth: 1,
+        terminal_enabled: false,
+        approval_mode: ApprovalMode::Conservative,
+        enabled_tools: None,
     }
 }
 
@@ -213,6 +219,12 @@ fn missing_workspace_is_an_error() {
         workspace: PathBuf::from("/definitely/not/here/llamanager-test"),
         system_prompt: String::new(),
         max_turns: 2,
+        max_tokens: None,
+        max_depth: 1,
+        terminal_enabled: false,
+        approval_mode: ApprovalMode::Conservative,
+        enabled_tools: None,
+        presets_dir: PathBuf::from("/definitely/not/here/agents"),
     };
     assert!(matches!(AgentSession::spawn(cfg), Err(AgentError::Workspace(_))));
 }
