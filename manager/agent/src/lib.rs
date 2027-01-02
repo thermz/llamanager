@@ -23,6 +23,7 @@ use tools::{PolicyState, ToolRuntime};
 
 use futures::StreamExt;
 use rig::agent::{AgentBuilder, MultiTurnStreamItem};
+use rig::conversation::{Conversation, TurnEnd};
 use rig::completion::message::{AssistantContent, ToolResultContent};
 use rig::operation::Completion;
 use rig::providers::openai::{OpenAIConfig, wire::LLAMACPP};
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio::sync::oneshot;
 
+pub use rig::conversation::Conversation as AgentConversation;
 pub use session::{
     AgentSessionFile, AgentSessionSummary, AgentTranscriptEntry, AGENT_SESSION_SCHEMA_VERSION,
 };
@@ -137,7 +139,7 @@ struct SessionShared {
     policy: Arc<Mutex<PolicyState>>,
     pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
     pending_questions: Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>,
-    history: Arc<Mutex<Vec<rig::completion::Message>>>,
+    conversation: Arc<Mutex<Conversation>>,
 }
 
 /// Handle to a running agent session. Dropping it cancels the current turn and closes the
@@ -152,13 +154,13 @@ pub struct AgentSession {
 impl AgentSession {
     /// Starts the worker thread. The model name is resolved lazily on the first prompt.
     pub fn spawn(config: AgentConfig) -> Result<Self, AgentError> {
-        Self::spawn_with_history(config, None)
+        Self::spawn_with_conversation(config, None)
     }
 
-    /// Starts the worker thread with a previously persisted Rig message history (D8).
-    pub fn spawn_with_history(
+    /// Starts the worker thread from a persisted Rig [`Conversation`] (D8).
+    pub fn spawn_with_conversation(
         config: AgentConfig,
-        history: Option<serde_json::Value>,
+        conversation: Option<Conversation>,
     ) -> Result<Self, AgentError> {
         let workspace = config
             .workspace
@@ -170,13 +172,7 @@ impl AgentSession {
         let mut config = config;
         config.workspace = workspace;
 
-        let mut initial_history: Vec<rig::completion::Message> = Vec::new();
-        if let Some(value) = history {
-            if let Ok(parsed) = serde_json::from_value::<Vec<rig::completion::Message>>(value) {
-                initial_history = parsed;
-            }
-        }
-        let history = Arc::new(Mutex::new(initial_history));
+        let conversation = Arc::new(Mutex::new(conversation.unwrap_or_default()));
         let policy = Arc::new(Mutex::new(PolicyState {
             terminal_enabled: config.terminal_enabled,
             approval_mode: config.approval_mode,
@@ -188,7 +184,7 @@ impl AgentSession {
             policy: policy.clone(),
             pending_approvals: pending_approvals.clone(),
             pending_questions: pending_questions.clone(),
-            history: history.clone(),
+            conversation: conversation.clone(),
         });
 
         let (cmd_tx, mut cmd_rx) = tokio_mpsc::unbounded_channel::<Command>();
@@ -326,10 +322,9 @@ impl AgentSession {
         self.shared.policy.lock().unwrap().approval_mode
     }
 
-    /// Serialized Rig message history for persistence/resume (D8).
-    pub fn history_json(&self) -> Option<serde_json::Value> {
-        let history = self.shared.history.lock().unwrap();
-        serde_json::to_value(&*history).ok()
+    /// Canonical Rig conversation for persistence/resume (D8).
+    pub fn conversation(&self) -> Conversation {
+        self.shared.conversation.lock().unwrap().clone()
     }
 }
 
@@ -456,7 +451,9 @@ async fn run_turn(
     events: &Sender<AgentEvent>,
     cancel: &Arc<AtomicBool>,
 ) {
-    let mut history = shared.history.lock().unwrap().clone();
+    let mut conversation = shared.conversation.lock().unwrap().clone();
+    // Recorded on the clone: a failed or cancelled turn commits nothing.
+    conversation.open_turn();
     shared.pending_approvals.lock().unwrap().clear();
     shared.pending_questions.lock().unwrap().clear();
 
@@ -497,7 +494,12 @@ async fn run_turn(
     let agent = builder.build();
 
     let runner = agent.prompt(prompt.to_string());
-    let runner = if history.is_empty() { runner } else { runner.history(history.clone()) };
+    let history: Vec<rig::completion::Message> = conversation
+        .messages()
+        .iter()
+        .map(|message| (**message).clone())
+        .collect();
+    let runner = if history.is_empty() { runner } else { runner.history(history) };
     let mut stream = runner.stream();
     let mut tick = tokio::time::interval(Duration::from_millis(50));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -598,8 +600,10 @@ async fn run_turn(
     }
 
     if let Some(messages) = new_messages {
-        history.extend(messages);
-        *shared.history.lock().unwrap() = history;
+        conversation.extend(messages);
+        let answer = conversation.entries().next_back().map(|entry| entry.id);
+        conversation.end_turn(TurnEnd::Answered { answer });
+        *shared.conversation.lock().unwrap() = conversation;
     }
     shared.pending_approvals.lock().unwrap().clear();
     shared.pending_questions.lock().unwrap().clear();

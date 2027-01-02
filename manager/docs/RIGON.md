@@ -79,7 +79,7 @@ rigon -p minicpm5-15b-mlx --force-on --workdir "$PWD" \
 | `--max-turns <N>` | Model turn limit (default 16). |
 | `--timeout <SECS>` | Overall task timeout; cancels the turn and exits 4. |
 | `--save` | Persist as a new agent session in `<workspace>/agent-sessions/`. Default: ephemeral. |
-| `--session <ID>` | Resume an existing session (loads Rig history, appends user/assistant transcript entries, updates the file). |
+| `--session <ID>` | Resume an existing session (loads the Rig `Conversation`, appends user/assistant transcript entries, updates the file). |
 | `--format text\|json\|jsonl` | Output format (below). |
 | `--verbose` | In text mode, print tool progress/results to stderr. |
 
@@ -116,7 +116,7 @@ Default mode is **ask always**: every tool call (except `ask_user`) requires app
 
 Sessions use the agent crate's schema/store (`llamanager_agent::session`), stored under
 `<workspace>/agent-sessions/`. The CLI stores user/assistant transcript entries plus the
-full serialized Rig history, so a `--session <id>` run keeps prior context. Sessions saved
+full serialized Rig `Conversation`, so a `--session <id>` run keeps prior context. Sessions saved
 by the GUI can be resumed by the CLI and vice versa (schema v1).
 
 ## OpenCode integration

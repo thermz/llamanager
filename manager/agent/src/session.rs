@@ -11,11 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rig::conversation::Conversation;
 use serde::{Deserialize, Serialize};
 
 use llamanager_persist::write_json_atomic;
 
-pub const AGENT_SESSION_SCHEMA_VERSION: u32 = 1;
+/// Schema v2 stores the canonical Rig conversation instead of a bare message list.
+pub const AGENT_SESSION_SCHEMA_VERSION: u32 = 2;
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -66,9 +68,9 @@ pub struct AgentSessionFile {
     pub terminal_enabled: bool,
     #[serde(default = "default_approval_mode")]
     pub approval_mode: String,
-    /// Serialized Rig message history (for resume); absent means a transcript-only session.
+    /// Canonical Rig conversation (messages with ids/authors, turn records, asides).
     #[serde(default)]
-    pub history: Option<serde_json::Value>,
+    pub conversation: Conversation,
     #[serde(default)]
     pub bubbles: Vec<AgentTranscriptEntry>,
 }
@@ -230,7 +232,7 @@ mod tests {
             system_prompt: "sys".into(),
             terminal_enabled: false,
             approval_mode: "conservative".into(),
-            history: Some(serde_json::json!([{"role": "user"}])),
+            conversation: Conversation::from_messages([rig::completion::Message::user("hi")]),
             bubbles: vec![AgentTranscriptEntry {
                 id: String::new(),
                 kind: "user".into(),
@@ -284,6 +286,28 @@ mod tests {
         assert!(load_session(dir.path(), "../x").is_err());
         assert!(save_session(dir.path(), &sample("../x")).is_err());
         assert!(!dir.path().join("x.json").exists());
+    }
+
+    #[test]
+    fn conversation_ids_and_turns_survive_disk_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conversation = Conversation::new();
+        conversation.open_turn();
+        conversation.extend([
+            rig::completion::Message::user("hello"),
+            rig::completion::Message::assistant("hi"),
+        ]);
+        let answer = conversation.entries().next_back().map(|entry| entry.id);
+        conversation.end_turn(rig::conversation::TurnEnd::Answered { answer });
+        let ids: Vec<_> = conversation.entries().map(|entry| entry.id).collect();
+
+        let mut file = sample("session-conv");
+        file.conversation = conversation.clone();
+        save_session(dir.path(), &file).unwrap();
+        let loaded = load_session(dir.path(), "session-conv").unwrap();
+        assert_eq!(loaded.conversation, conversation);
+        assert_eq!(loaded.conversation.entries().map(|e| e.id).collect::<Vec<_>>(), ids);
+        assert_eq!(loaded.conversation.turns().count(), 1);
     }
 
     #[test]

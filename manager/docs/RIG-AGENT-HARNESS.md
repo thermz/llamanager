@@ -25,7 +25,7 @@ llamanager-agent  (manager/agent; no dependency on core/UI)
   ├── model id resolution (alias or GET /v1/models)
   ├── tool set + approval/question bridge
   ├── sub-agent `task` tool (configurable depth)
-  ├── Rig message history snapshot for resume
+  ├── canonical Rig Conversation snapshot for resume
   └── session domain: schema + store (directory injected)
         │
         ▼  HTTP /v1/chat/completions (OpenAI-compatible)
@@ -112,11 +112,11 @@ Optional presets live in `<workspace>/agents/<id>.json`:
 
 One JSON file per session in `<workspace>/agent-sessions/<id>.json`. The schema and store
 live in `llamanager-agent::session` (domain ownership); the bridge supplies the directory
-and the neutral `llamanager-persist` crate performs atomic JSON writes. Schema v1:
+and the neutral `llamanager-persist` crate performs atomic JSON writes. Schema v2:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "session-...",
   "title": "auto from first prompt, renameable",
   "created_at": 1767200000,
@@ -128,15 +128,18 @@ and the neutral `llamanager-persist` crate performs atomic JSON writes. Schema v
   "system_prompt": "...",
   "terminal_enabled": false,
   "approval_mode": "conservative",
-  "history": [ /* serialized Rig messages for Agent::resume */ ],
+  "conversation": { /* canonical Rig Conversation: messages, meta (ids/authors/timestamps), asides/turn records */ },
   "bubbles": [ /* transcript entries: user/assistant/thinking/tool/error/approval/question + scope; UI-only fields are not persisted */ ]
 }
 ```
 
 - Saved after each completed/cancelled turn, on policy/title change, on close and on
   switch; a crash mid-turn keeps the last consistent file.
-- Resume uses `AgentSession::spawn_with_history` with the persisted Rig messages, so the
-  model keeps prior context (including tool calls/results).
+- Resume uses `AgentSession::spawn_with_conversation` with the persisted `Conversation`,
+  so the model keeps prior context (including tool calls/results) while entry ids,
+  authors, asides and turn records stay intact for compaction/edit features.
+- Session schema v2 replaces the bare `Vec<Message>` history; v1 files are ignored
+  (delete old `agent-sessions/*.json` freely).
 - Corrupt or unknown-schema files are skipped without blocking the session list.
 - Opening a session whose profile is stopped or missing shows the transcript read-only
   with a notice; starting a fresh session is always available.

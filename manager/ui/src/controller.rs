@@ -20,7 +20,7 @@ use llamanager_core::chat::{
     self, ChatEvent, ChatParams, ChatRequest, ChatStream, Conversation, ResponseStats,
 };
 use llamanager_agent::{
-    session, AgentEvent, AgentSession, AgentSessionFile, AgentSessionSummary,
+    session, AgentConversation, AgentEvent, AgentSession, AgentSessionFile, AgentSessionSummary,
     AgentTranscriptEntry, ApprovalDecision, ApprovalMode, AGENT_SESSION_SCHEMA_VERSION,
     DEFAULT_SYSTEM_PROMPT,
 };
@@ -249,7 +249,7 @@ pub struct Controller {
     agent_session_title: String,
     agent_created_at: u64,
     agent_updated_at: u64,
-    agent_history_snapshot: Option<serde_json::Value>,
+    agent_conversation_snapshot: Option<AgentConversation>,
     agent_sessions: Vec<AgentSessionSummary>,
     agent_sessions_model: Rc<VecModel<AgentSessionRow>>,
     agent_scroll_tick: i32,
@@ -405,7 +405,7 @@ impl Controller {
                 agent_session_title: String::new(),
                 agent_created_at: 0,
                 agent_updated_at: 0,
-                agent_history_snapshot: None,
+                agent_conversation_snapshot: None,
                 agent_sessions: Vec::new(),
                 agent_sessions_model: Rc::new(VecModel::default()),
                 agent_scroll_tick: 0,
@@ -3962,7 +3962,7 @@ impl Controller {
             &ws.root,
             options,
         );
-        let session = AgentSession::spawn_with_history(config, self.agent_history_snapshot.clone())
+        let session = AgentSession::spawn_with_conversation(config, self.agent_conversation_snapshot.clone())
             .map_err(|e| e.to_string())?;
         session.set_terminal_enabled(self.agent_policy_terminal);
         session.set_approval_mode(self.agent_policy_mode);
@@ -4005,11 +4005,12 @@ impl Controller {
                 self.agent_session_title = session::title_from_prompt(&first.text);
             }
         }
-        let history = self
+        let conversation = self
             .agent_session
             .as_ref()
-            .and_then(|s| s.history_json())
-            .or_else(|| self.agent_history_snapshot.clone());
+            .map(|s| s.conversation())
+            .or_else(|| self.agent_conversation_snapshot.clone())
+            .unwrap_or_default();
         let now = session::now_secs();
         if self.agent_created_at == 0 {
             self.agent_created_at = now;
@@ -4028,7 +4029,7 @@ impl Controller {
             system_prompt: DEFAULT_SYSTEM_PROMPT.to_string(),
             terminal_enabled: self.agent_policy_terminal,
             approval_mode: self.agent_policy_mode.as_str().to_string(),
-            history,
+            conversation,
             bubbles: self.agent_bubbles.iter().map(Self::ui_bubble_to_saved).collect(),
         };
         if let Err(e) = session::save_session(&sessions_dir(&ws.root), &file) {
@@ -4044,7 +4045,7 @@ impl Controller {
         self.agent_session_title.clear();
         self.agent_created_at = 0;
         self.agent_updated_at = 0;
-        self.agent_history_snapshot = None;
+        self.agent_conversation_snapshot = None;
         self.agent_bubbles.clear();
         self.agent_tool_ids.clear();
         self.agent_input.clear();
@@ -4421,7 +4422,7 @@ impl Controller {
         self.agent_session_title = file.title.clone();
         self.agent_created_at = file.created_at;
         self.agent_updated_at = file.updated_at;
-        self.agent_history_snapshot = file.history.clone();
+        self.agent_conversation_snapshot = Some(file.conversation.clone());
         self.agent_policy_terminal = file.terminal_enabled;
         self.agent_policy_mode = ApprovalMode::from_str(&file.approval_mode);
         self.agent_bubbles = Self::saved_bubbles_to_ui(&file.bubbles);
@@ -4694,9 +4695,7 @@ impl Controller {
                     self.agent_question_options.clear();
                     self.agent_question_input.clear();
                     if let Some(session) = &self.agent_session {
-                        if let Some(h) = session.history_json() {
-                            self.agent_history_snapshot = Some(h);
-                        }
+                        self.agent_conversation_snapshot = Some(session.conversation());
                     }
                     self.agent_timer.stop();
                     for app in self.agent_apps() {

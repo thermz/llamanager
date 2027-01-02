@@ -249,8 +249,8 @@ fn allow_write_tool_creates_file_and_save_creates_session() {
     let sid = value["session_id"].as_str().expect("session id").to_string();
     let file = ws.path().join("agent-sessions").join(format!("{sid}.json"));
     let session: serde_json::Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
-    assert_eq!(session["schema_version"], 1);
-    assert!(session["history"].is_array());
+    assert_eq!(session["schema_version"], 2);
+    assert!(session["conversation"]["messages"].is_array());
     let kinds: Vec<&str> = session["bubbles"].as_array().unwrap().iter().map(|b| b["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, vec!["user", "assistant"]);
     drop(handle);
@@ -266,7 +266,7 @@ fn session_resume_updates_history_and_bubbles() {
     let sid = v1["session_id"].as_str().unwrap().to_string();
     let path = ws.path().join("agent-sessions").join(format!("{sid}.json"));
     let before: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    let hist_before = before["history"].as_array().unwrap().len();
+    let hist_before = before["conversation"]["messages"].as_array().unwrap().len();
 
     let out2 = rigon(ws.path(), &["--allow", "--session", &sid, "--format", "json", "second question"], None);
     assert_eq!(out2.status.code(), Some(0), "stderr={}", String::from_utf8_lossy(&out2.stderr));
@@ -274,7 +274,7 @@ fn session_resume_updates_history_and_bubbles() {
     assert_eq!(v2["text"], "second answer");
     assert_eq!(v2["session_id"], sid);
     let after: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(after["history"].as_array().unwrap().len() > hist_before, "history must grow on resume");
+    assert!(after["conversation"]["messages"].as_array().unwrap().len() > hist_before, "history must grow on resume");
     let kinds: Vec<&str> = after["bubbles"].as_array().unwrap().iter().map(|b| b["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, vec!["user", "assistant", "user", "assistant"]);
     drop(handle);

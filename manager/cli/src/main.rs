@@ -615,7 +615,7 @@ fn run_agent(
             );
         }
     }
-    let history = existing_session.as_ref().and_then(|s| s.history.clone());
+    let conversation = existing_session.as_ref().map(|s| s.conversation.clone());
 
     let options = AgentOptions {
         system_prompt,
@@ -628,7 +628,7 @@ fn run_agent(
         presets_dir: presets_dir(&ws.root),
     };
     let config = agent_config_for_profile(profile, adapter, &profile.host, profile.port, workdir, options);
-    let session = AgentSession::spawn_with_history(config, history.clone())
+    let session = AgentSession::spawn_with_conversation(config, conversation)
         .map_err(|e| CliError::new(EXIT_AGENT, format!("cannot start agent: {e}")))?;
     session
         .send(prompt.clone())
@@ -755,27 +755,23 @@ fn run_agent(
     // Persist session if requested (or resume was requested).
     let session_id = if let Some(existing) = existing_session {
         if done {
-            if let Some(history) = session.history_json() {
-                let mut file = existing;
-                file.updated_at = session::now_secs();
-                file.history = Some(history);
-                file.terminal_enabled = args.tools.iter().any(|t| t == "terminal");
-                file.approval_mode = if args.allow { "allow".into() } else { "ask always".into() };
-                file.bubbles.push(cli_entry("user", &prompt));
-                if !final_text.is_empty() {
-                    file.bubbles.push(cli_entry("assistant", &final_text));
-                }
-                if file.title.trim().is_empty() {
-                    file.title = session::title_from_prompt(&prompt);
-                }
-                let id = file.id.clone();
-                if let Err(e) = session::save_session(&sessions_dir, &file) {
-                    eprintln!("rigon: warning: cannot save session '{id}': {e}");
-                }
-                Some(id)
-            } else {
-                Some(file_id_from_existing(&args, &sessions_dir))
+            let mut file = existing;
+            file.updated_at = session::now_secs();
+            file.conversation = session.conversation();
+            file.terminal_enabled = args.tools.iter().any(|t| t == "terminal");
+            file.approval_mode = if args.allow { "allow".into() } else { "ask always".into() };
+            file.bubbles.push(cli_entry("user", &prompt));
+            if !final_text.is_empty() {
+                file.bubbles.push(cli_entry("assistant", &final_text));
             }
+            if file.title.trim().is_empty() {
+                file.title = session::title_from_prompt(&prompt);
+            }
+            let id = file.id.clone();
+            if let Err(e) = session::save_session(&sessions_dir, &file) {
+                eprintln!("rigon: warning: cannot save session '{id}': {e}");
+            }
+            Some(id)
         } else {
             args.session.clone()
         }
@@ -799,7 +795,7 @@ fn run_agent(
             system_prompt: llamanager_agent::DEFAULT_SYSTEM_PROMPT.to_string(),
             terminal_enabled: args.tools.iter().any(|t| t == "terminal"),
             approval_mode: if args.allow { "allow".into() } else { "ask always".into() },
-            history: session.history_json(),
+            conversation: session.conversation(),
             bubbles,
         };
         if let Err(e) = session::save_session(&sessions_dir, &file) {
@@ -842,10 +838,6 @@ fn run_agent(
     } else {
         Ok(EXIT_OK)
     }
-}
-
-fn file_id_from_existing(args: &Args, _sessions_dir: &Path) -> String {
-    args.session.clone().unwrap_or_default()
 }
 
 fn cli_entry(kind: &str, text: &str) -> AgentTranscriptEntry {

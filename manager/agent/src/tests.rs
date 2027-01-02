@@ -371,7 +371,7 @@ fn subagent_task_runs_with_isolated_context_and_nested_events() {
 }
 
 #[test]
-fn history_json_roundtrips_for_resume() {
+fn conversation_roundtrips_for_resume() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -391,10 +391,16 @@ fn history_json_roundtrips_for_resume() {
     let session = AgentSession::spawn(test_config(port, dir.path().to_path_buf())).unwrap();
     session.send("first").unwrap();
     let _ = collect_until_done(&session);
-    let history = session.history_json().expect("history");
+    let conversation = session.conversation();
+    assert_eq!(conversation.messages().len(), 2, "one user/assistant turn");
+    assert_eq!(conversation.turns().count(), 1, "turn record saved");
     drop(session);
 
-    let session2 = AgentSession::spawn_with_history(test_config(port, dir.path().to_path_buf()), Some(history)).unwrap();
+    let session2 = AgentSession::spawn_with_conversation(
+        test_config(port, dir.path().to_path_buf()),
+        Some(conversation),
+    )
+    .unwrap();
     session2.send("second").unwrap();
     let events = collect_until_done(&session2);
     assert!(events.iter().any(|e| matches!(e, AgentEvent::TextDelta { text, .. } if text.contains("second answer"))), "{events:?}");
